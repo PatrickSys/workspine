@@ -42,7 +42,7 @@ Proof:
 - Claude Code and OpenCode get native surfaces generated from the same portable core and freshness-checked locally, with no end-to-end run of theirs recorded here
 - Cursor, Copilot or Gemini CLI can read the same `.agents/skills/` surface plus optional governance when their skill or slash discovery sees it, but no run of theirs is recorded here; proof and ergonomics differ from the recorded path above
 - Codex CLI validation does not automatically cover Codex VS Code or the Codex app; use native discovery there when available, otherwise open or paste `.agents/skills/work-*/SKILL.md`
-- Repo-local generated runtime surfaces are renderer-checked through `npx -y workspine health`, with deterministic repair through `npx -y workspine update` (bare `gsdd ...` is equivalent only when globally installed)
+- Repo-local generated runtime surfaces are renderer-checked through `npx -y workspine health`, with deterministic repair through `npx -y workspine update`. The 0.35.x line retains the global `gsdd` compatibility alias; use the stable `workspine` command as that alias retires in 0.36.
 - Public proof entrypoints: `docs/BROWNFIELD-PROOF.md`, `docs/proof/consumer-node-cli/README.md`, `docs/RUNTIME-SUPPORT.md`, `docs/VERIFICATION-DISCIPLINE.md`
 
 ## Quick Start

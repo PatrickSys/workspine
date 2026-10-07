@@ -7,7 +7,7 @@ Scope boundary: you write a checkpoint file. You do not route, present status, o
 </role>
 
 <prerequisites>
-`.work/` must exist (from `npx -y workspine init`, or `gsdd init` when globally installed).
+`.work/` must exist (from `npx -y workspine setup`, or `npx -y workspine init` for lower-level scripted setup).
 
 If `.work/` does not exist, stop and tell the user to run `npx -y workspine init` first.
 </prerequisites>
@@ -125,7 +125,7 @@ Run `/work-resume` first. After its required reconciliation and the selected wor
 </judgment>
 ```
 
-The checkpoint is project-scoped (lives at `.work/.continue-here.md`, not inside a phase directory) so resume always knows where to look. Keep the frontmatter and six required sections exactly as shown: `gsdd next --json` and resume preflight share this file-backed contract.
+The checkpoint is project-scoped (lives at `.work/.continue-here.md`, not inside a phase directory) so resume always knows where to look. Keep the frontmatter and six required sections exactly as shown: `node .work/bin/gsdd.mjs next --json` and resume preflight share this file-backed contract.
 Keep structural tags on their own lines, or use one complete compact section per line. Put examples containing structural tags inside Markdown fences. The `next_action` must start with `/work-resume` and retain the concrete continuation step after its checks; checkpoint prose never authorizes edits by itself.
 </write_checkpoint>
 

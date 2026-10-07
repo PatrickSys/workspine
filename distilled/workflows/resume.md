@@ -24,7 +24,7 @@ Report actual product and continuity-file changes, including checkpoint saves, c
 </continuity_authority_contract>
 
 <prerequisites>
-`.work/` should exist. If it does not, route the user to `npx -y workspine setup` (or `npx -y workspine setup -y` headlessly); `gsdd init` remains a compatibility alias.
+`.work/` should exist. If it does not, route the user to `npx -y workspine setup` (or `npx -y workspine setup -y` headlessly); `npx -y workspine init` remains available for lower-level scripted setup.
 </prerequisites>
 
 <repo_root_helper_contract>

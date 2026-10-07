@@ -648,19 +648,19 @@ describe('gsdd models and model propagation', () => {
     test('mutation commands include update reminder', async () => {
       writeProjectConfig(tmpDir, {});
       let result = await runCliAsMain(tmpDir, ['models', 'profile', 'quality']);
-      assert.match(result.output, /Run gsdd update/);
+      assert.match(result.output, /Run workspine update/);
 
       result = await runCliAsMain(tmpDir, ['models', 'agent-profile', '--agent', 'plan-checker', '--profile', 'budget']);
-      assert.match(result.output, /Run gsdd update/);
+      assert.match(result.output, /Run workspine update/);
 
       result = await runCliAsMain(tmpDir, ['models', 'set', '--runtime', 'claude', '--agent', 'plan-checker', '--model', 'opus']);
-      assert.match(result.output, /Run gsdd update/);
+      assert.match(result.output, /Run workspine update/);
 
       result = await runCliAsMain(tmpDir, ['models', 'clear', '--runtime', 'claude', '--agent', 'plan-checker']);
-      assert.match(result.output, /Run gsdd update/);
+      assert.match(result.output, /Run workspine update/);
 
       result = await runCliAsMain(tmpDir, ['models', 'clear-agent-profile', '--agent', 'plan-checker']);
-      assert.match(result.output, /Run gsdd update/);
+      assert.match(result.output, /Run workspine update/);
     });
   });
 

@@ -1123,7 +1123,7 @@ export function cmdPhaseStatus(...args) {
   const [phaseNumber, status] = normalizedArgs;
 
   if (!phaseNumber || !status) {
-    console.error('Usage: gsdd phase-status <phase-number> <not_started|todo|in_progress|done>');
+    console.error('Usage: node .work/bin/gsdd.mjs phase-status <phase-number> <not_started|todo|in_progress|done>');
     process.exitCode = 1;
     return;
   }
@@ -1293,7 +1293,7 @@ export function buildPhaseVerificationReport(...args) {
   const duplicatePlanFlag = normalizedArgs.filter((arg) => arg === '--plan').length > 1;
   const requestedPlan = planFlagPresent ? normalizedArgs[planFlagIndex + 1] || null : null;
   if (!phaseNum) {
-    return { ok: false, error: 'Usage: gsdd verify <phase-number>', exitCode: 1 };
+    return { ok: false, error: 'Usage: node .work/bin/gsdd.mjs verify <phase-number>', exitCode: 1 };
   }
   const stateName = basename(planningDir);
 
@@ -1535,7 +1535,7 @@ export function cmdScaffold(...args) {
   const phaseNum = normalizedArgs[1];
   const phaseName = normalizedArgs[2] || 'phase';
   if (kind !== 'phase' || !phaseNum) {
-    console.error('Usage: gsdd scaffold phase <phase-number> [phase-name]');
+    console.error('Usage: node .work/bin/gsdd.mjs scaffold phase <phase-number> [phase-name]');
     process.exitCode = 1; return;
   }
   mkdirSync(planningDir, { recursive: true });

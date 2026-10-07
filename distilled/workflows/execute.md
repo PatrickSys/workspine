@@ -414,7 +414,7 @@ For each completed task:
 
 For state updates:
   [ ] Phase: SPEC Current State and ROADMAP status are accurate and remain open until verification
-  [ ] Phase: `gsdd next --json` ran after reviewed SPEC and phase-status updates; SUMMARY has `<checks>`, `<handoff>`, `<deltas>`, and `<judgment>` sections
+  [ ] Phase: `node .work/bin/gsdd.mjs next --json` ran after reviewed SPEC and phase-status updates; SUMMARY has `<checks>`, `<handoff>`, `<deltas>`, and `<judgment>` sections
   [ ] Brownfield: CHANGE.md records evidence and next action with `ready_for_verification`; no phase state or SUMMARY is created
 
 Overall:

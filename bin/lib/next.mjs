@@ -22,11 +22,11 @@ import {
 
 const NEXT_USAGE = [
   'Usage:',
-  '  gsdd next [--json] [--format auto|json|human]',
-  '  gsdd next graph rebuild [--json] [--format auto|json|human]',
-  '  gsdd next question add --id <id> --prompt <text> [--default <text>] [--gate <type>] [--blocking <true|false>] [--replace] [--json] (experimental mutation)',
-  '  gsdd next question answer --id <id> --answer <text> [--json] (experimental mutation)',
-  '  gsdd next dogfood capture --id <id> --title <text> --body <text> [--backlog <pointer>] [--replace] [--json]',
+  '  node .work/bin/gsdd.mjs next [--json] [--format auto|json|human]',
+  '  node .work/bin/gsdd.mjs next graph rebuild [--json] [--format auto|json|human]',
+  '  node .work/bin/gsdd.mjs next question add --id <id> --prompt <text> [--default <text>] [--gate <type>] [--blocking <true|false>] [--replace] [--json] (experimental mutation)',
+  '  node .work/bin/gsdd.mjs next question answer --id <id> --answer <text> [--json] (experimental mutation)',
+  '  node .work/bin/gsdd.mjs next dogfood capture --id <id> --title <text> --body <text> [--backlog <pointer>] [--replace] [--json]',
 ].join('\n');
 
 function normalizeSlashes(value) {
@@ -53,7 +53,7 @@ function outputMode(args) {
   const format = parseFlagValue(args, '--format');
   const value = format.value || 'auto';
   if (!['auto', 'json', 'human'].includes(value)) {
-    throw new Error('Usage: gsdd next [--json] [--format auto|json|human]');
+    throw new Error('Usage: node .work/bin/gsdd.mjs next [--json] [--format auto|json|human]');
   }
   if (value === 'json') return 'json';
   if (value === 'human') return 'human';
@@ -96,7 +96,7 @@ function packet(overrides) {
 function cliAction(argv, description) {
   return {
     type: 'cli_command',
-    command: ['gsdd', ...argv].join(' '),
+    command: ['node', '.work/bin/gsdd.mjs', ...argv].join(' '),
     argv,
     description,
   };
@@ -373,7 +373,7 @@ function routeNext(ctx) {
   const inputsSkipped = [];
   const traceRefs = [];
   const constraints = [
-    '`gsdd next` v1 is read-only unless an explicit mutating subcommand is used.',
+    'The local next helper is read-only unless an explicit mutating subcommand is used.',
     'No raw transcript ingestion, hosted memory, SQLite/vector DB, MCP memory server, or browser-provider implementation in this milestone.',
   ];
   const privacyNotes = [
@@ -439,7 +439,7 @@ function routeNext(ctx) {
       state: 'blocked',
       reason: 'The continuity graph contains invalid events; routing would be unsafe.',
       confidence: 'high',
-      next_command: 'gsdd next graph rebuild',
+      next_command: 'node .work/bin/gsdd.mjs next graph rebuild',
       next_action: cliAction(['next', 'graph', 'rebuild'], 'Rebuild the deterministic graph index after malformed event lines are fixed.'),
       requires_user: false,
       constraints,
@@ -480,7 +480,7 @@ function routeNext(ctx) {
       reason: workflowContradiction.reason,
       confidence: 'high',
       next_command: null,
-      next_action: manualReviewAction(workflowContradiction.evidence, 'Reconcile `.work/state.json` with the named durable lifecycle artifact, then rerun `gsdd next --json`.'),
+      next_action: manualReviewAction(workflowContradiction.evidence, 'Reconcile `.work/state.json` with the named durable lifecycle artifact, then rerun `node .work/bin/gsdd.mjs next --json`.'),
       requires_user: false,
       error_code: 'workflow_state_contradiction',
       evidence_required: ['The recorded lifecycle state and durable artifact identity must agree before routing.'],
@@ -519,7 +519,7 @@ function routeNext(ctx) {
       state: 'ask_user',
       reason: 'There are unresolved blocking questions in `.work/questions/open.json`.',
       confidence: 'high',
-      next_command: 'gsdd next question answer --id <id> --answer <text>',
+      next_command: 'node .work/bin/gsdd.mjs next question answer --id <id> --answer <text>',
       next_action: cliAction(['next', 'question', 'answer', '--id', '<id>', '--answer', '<text>'], 'Answer the blocking question after the user decides.'),
       requires_user: true,
       questions: blockingQuestions,
@@ -594,7 +594,7 @@ function routeNext(ctx) {
       state: 'blocked',
       reason: `${first.displayPath} has malformed retained PLAN frontmatter (${first.error}). ${first.repair}`,
       confidence: 'high',
-      next_action: manualReviewAction([first.displayPath], 'Repair the retained PLAN frontmatter, preserving the file, then rerun `gsdd next --json`.'),
+      next_action: manualReviewAction([first.displayPath], 'Repair the retained PLAN frontmatter, preserving the file, then rerun `node .work/bin/gsdd.mjs next --json`.'),
       error_code: 'malformed_plan_frontmatter',
       repair_action: 'manual_review',
       repair_targets: lifecycleTruth.malformed.map((issue) => issue.displayPath),
@@ -1170,7 +1170,7 @@ export function renderNextCard(packetValue) {
   rows.push(cardFrame(''));
   rows.push(cardFrame(`  Waiting on you:  ${waiting}`));
   rows.push(cardFrame(''));
-  rows.push(cardFrame('  Stuck?  Run: gsdd next --format human'));
+  rows.push(cardFrame('  Stuck?  Run: node .work/bin/gsdd.mjs next --format human'));
   if (hasDecisionsDigestSignal(packetValue.decisionsDigest || emptyDecisionsDigest())) {
     const digest = packetValue.decisionsDigest;
     const notices = decisionNotices(digest);
@@ -1411,7 +1411,7 @@ export function createCmdNext(ctx) {
         error: error.message,
       };
       if (jsonMode) output(response);
-      else console.error(error.usage ? error.message : `gsdd next failed: ${error.message}`);
+      else console.error(error.usage ? error.message : `Workspine next failed: ${error.message}`);
       process.exitCode = 1;
     }
   };

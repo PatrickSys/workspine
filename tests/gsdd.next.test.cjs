@@ -2135,8 +2135,9 @@ describe('next command routing', () => {
 
     const before = await runJson(['next', '--json']);
     assert.strictEqual(before.state, 'dogfood');
-    assert.match(before.next_command, /gsdd next dogfood capture/);
+    assert.match(before.next_command, /node \.work\/bin\/gsdd\.mjs next dogfood capture/);
     assert.strictEqual(before.next_action.type, 'cli_command');
+    assert.match(before.next_action.command, /^node \.work\/bin\/gsdd\.mjs next dogfood capture/);
     assert.deepStrictEqual(before.next_action.argv.slice(0, 3), ['next', 'dogfood', 'capture']);
 
     await runJson([

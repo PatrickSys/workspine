@@ -673,7 +673,7 @@ function defaultGoalContent() {
     '',
     'Status: draft',
     '',
-    'Define the active milestone goal here. `gsdd next` uses this file as the canonical continuity contract.',
+    'Define the active milestone goal here. `node .work/bin/gsdd.mjs next` uses this file as the canonical continuity contract.',
     '',
   ].join('\n');
 }

@@ -722,7 +722,7 @@ NOT injected into:
 - `npx -y workspine models clear --runtime <claude|opencode|codex> --agent plan-checker`
 
 **Trade-off: static files become stale after a profile change.** If the user changes `modelProfile`
-or runtime override config directly, generated checker files are not updated until `npx -y workspine update` (or global `gsdd update`)
+or runtime override config directly, generated checker files are not updated until `npx -y workspine update` (or global `workspine update`)
 is run. This is consistent with D9 (adapter generation over conversion): adapter files are generated
 on demand.
 
@@ -947,7 +947,7 @@ Implementation lives under `bin/lib/`:
 
 **GSD:** `health.md` (157 lines) — calls `gsd-tools.cjs validate health [--repair]`, parses JSON with error codes E001-E005/W001-W007, supports `--repair` flag for createConfig/resetConfig/regenerateState repair actions.
 
-**GSDD:** `npx -y workspine health` CLI command (`bin/lib/health.mjs` + `bin/lib/health-truth.mjs`; global `gsdd health` is equivalent). Factory function `createCmdHealth(ctx)` returning an async command. No `--repair` flag — fixes are documented as actionable instructions, not automated mutations. Missing config can bootstrap through `npx -y workspine init`; manifest-owned generated drift uses plain `npx -y workspine update`; invalid existing config or missing ownership records require manual repair rather than circular init/update advice.
+**GSDD:** `npx -y workspine health` CLI command (`bin/lib/health.mjs` + `bin/lib/health-truth.mjs`; global `workspine health` is equivalent). Factory function `createCmdHealth(ctx)` returning an async command. No `--repair` flag — fixes are documented as actionable instructions, not automated mutations. Missing config can bootstrap through `npx -y workspine init`; manifest-owned generated drift uses plain `npx -y workspine update`; invalid existing config or missing ownership records require manual repair rather than circular init/update advice.
 
 **Check categories:**
 
@@ -2263,7 +2263,7 @@ Sub-gap (b) was closed by D28's `<persistence>` mandate and guarded by G30. Sub-
 ---
 
 ## D51 - Deterministic Runtime Surface Freshness
-**Decision (2026-04-17, revised 2026-04-22, revised 2026-04-24):** Installed generated runtime-facing surfaces are trustworthy only through deterministic rendering from the authored workflow and delegate sources. When `.agents/`, `.claude/`, `.opencode/`, or `.codex/` exist locally, `npx -y workspine health` must compare those generated files against current render output and route any drift back through `npx -y workspine update`. Bare `gsdd health/update` remains valid only for global installs.
+**Decision (2026-04-17, revised 2026-04-22, revised 2026-04-24):** Installed generated runtime-facing surfaces are trustworthy only through deterministic rendering from the authored workflow and delegate sources. When `.agents/`, `.claude/`, `.opencode/`, or `.codex/` exist locally, `npx -y workspine health` must compare those generated files against current render output and route any drift back through `npx -y workspine update`. Globally installed users run `workspine health/update`; workflow-internal commands use `node .work/bin/gsdd.mjs ...`.
 
 **Current disposition (2026-08-12):** `.work/bin/gsdd.mjs` is the sole active lifecycle and helper root. A retained `.planning/` directory is an explicit migration or diagnostic input only: normal lifecycle commands neither select it nor write to it, and a dual-root workspace blocks mutation instead of falling back to legacy state.
 

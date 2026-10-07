@@ -349,7 +349,7 @@ export function collectJourney({ cwd = process.cwd() } = {}) {
 
 export function renderJourney(journey, { now = new Date() } = {}) {
   if (!journey.milestones || journey.milestones.length === 0) {
-    return 'No milestones found. Run `gsdd init` to start your workspace journey.';
+    return 'No milestones found. Run `npx -y workspine setup` to start your workspace journey.';
   }
 
   const date = journey.generatedAt || now.toISOString();

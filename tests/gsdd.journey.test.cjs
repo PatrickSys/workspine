@@ -132,7 +132,7 @@ describe('gsdd journey', () => {
     fs.mkdirSync(path.join(tmpDir, '.work'), { recursive: true });
     const result = await runCliAsMain(tmpDir, ['journey']);
     assert.strictEqual(result.exitCode, 0);
-    assert.strictEqual(result.output, 'No milestones found. Run `gsdd init` to start your workspace journey.');
+    assert.strictEqual(result.output, 'No milestones found. Run `npx -y workspine setup` to start your workspace journey.');
   });
 
   test('emits the machine-readable journey shape', async () => {

@@ -50,12 +50,12 @@ The catalog contains 10 canonical roles across lifecycle, audit, and utility res
 
 ## Runtime Distribution
 
-`gsdd init` copies all role contracts (excluding this README) from `agents/` into `.work/templates/roles/` in the consumer project. Legacy `.planning/` workspaces receive localized `.planning/templates/roles/` paths. This gives consumer projects a portable, self-contained copy of the role library with no hard dependency on the GSDD framework repo at runtime.
+`npx -y workspine init` copies all role contracts (excluding this README) from `agents/` into `.work/templates/roles/` in the consumer project. Legacy `.planning/` workspaces receive localized `.planning/templates/roles/` paths. This gives consumer projects a portable, self-contained copy of the role library with no hard dependency on the Workspine framework repo at runtime.
 
 - **Single source of truth:** `agents/*.md` in this repo. Consumer copies are generated, not edited.
 - **Delegates reference the local copy:** `distilled/templates/delegates/*.md` point to `.work/templates/roles/<role>.md`, not back to this repo; legacy installs localize those paths to `.planning/templates/roles/<role>.md`.
-- **Idempotent:** `gsdd init` skips the copy if `.work/templates/roles/` already exists.
-- **Updates:** plain `gsdd update` reconciles the manifest-owned repo-local templates, helpers, skills, and adapters from latest framework sources with hash-based modification detection.
+- **Idempotent:** `npx -y workspine init` skips the copy if `.work/templates/roles/` already exists.
+- **Updates:** plain `npx -y workspine update` reconciles the manifest-owned repo-local templates, helpers, skills, and adapters from latest framework sources with hash-based modification detection.
 
 Verifier note:
 - `verifier.md` is phase-scoped.

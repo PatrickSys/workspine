@@ -57,7 +57,7 @@ Use this template when creating `.work/ROADMAP.md` (phase breakdown + progress t
 - Success criteria are 2-5 observable behaviors per phase.
 - No time estimates: focus on verifiable outcomes.
 - These status markers are the portable source of truth. Workflow files and summaries should use `[ ]`, `[-]`, and `[x]` consistently.
-- Keep each overview phase marker and its matching Phase Details `**Status**` marker identical. Use `gsdd phase-status <phase> <status>` instead of hand-editing either location.
+- Keep each overview phase marker and its matching Phase Details `**Status**` marker identical. Use `node .work/bin/gsdd.mjs phase-status <phase> <status>` instead of hand-editing either location.
 - Treat `<details>...</details>` sections as archived roadmap history only; lifecycle helpers ignore phases inside those blocks.
 
 ## Coverage Verification

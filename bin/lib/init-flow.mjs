@@ -593,7 +593,7 @@ export function createCmdUpdate(ctx) {
     }
 
     if (!updated) {
-      console.log('  - no adapters found to update (run `npx -y workspine init` first; bare `gsdd init` is equivalent only when globally installed)');
+      console.log('  - no adapters found to update (run `npx -y workspine init` first; globally installed users can run `workspine init`)');
       if (isDry) console.log('\nDry run complete. No files were written.\n');
       else printRepoUpdateBoundary(ctx);
     } else if (isDry) {
