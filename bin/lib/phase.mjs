@@ -1044,12 +1044,13 @@ export function updateRoadmapPhaseStatus(roadmap, phaseNumber, status) {
   }
 
   const normalizedTarget = normalizePhaseToken(phaseNumber);
-  const lines = roadmap.split('\n');
+  // Keep the original line endings between the lines being edited.
+  const lines = roadmap.split(/(\r?\n)/);
   const overviewIndexes = [];
   const detailSections = [];
   let inArchivedDetails = false;
 
-  for (let index = 0; index < lines.length; index += 1) {
+  for (let index = 0; index < lines.length; index += 2) {
     if (DETAILS_OPEN_RE.test(lines[index]) && !DETAILS_CLOSE_RE.test(lines[index])) {
       inArchivedDetails = true;
       continue;
@@ -1070,7 +1071,7 @@ export function updateRoadmapPhaseStatus(roadmap, phaseNumber, status) {
     if (headingMatch && normalizePhaseToken(headingMatch[1]) === normalizedTarget) {
       let statusIndex = -1;
       let statusMatch = null;
-      for (let detailIndex = index + 1; detailIndex < lines.length; detailIndex += 1) {
+      for (let detailIndex = index + 2; detailIndex < lines.length; detailIndex += 2) {
         if (/^#+\s+/.test(lines[detailIndex])) break;
         const candidate = lines[detailIndex].match(PHASE_DETAIL_STATUS_RE);
         if (candidate) {
@@ -1108,7 +1109,7 @@ export function updateRoadmapPhaseStatus(roadmap, phaseNumber, status) {
     updatedLines[detail.statusIndex] = `${detail.statusMatch[1]}${marker}${detail.statusMatch[3]}`;
   }
 
-  return updatedLines.join('\n');
+  return updatedLines.join('');
 }
 
 export function cmdPhaseStatus(...args) {
