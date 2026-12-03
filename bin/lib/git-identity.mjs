@@ -17,7 +17,7 @@ function runGit(args, { cwd, exec = execFileSync } = {}) {
 }
 
 function parseConfiguredValue(raw) {
-  const parts = raw.match(/^(\S+)\s+(\S+)\t([\s\S]*)$/);
+  const parts = raw.match(/^([^\t]+)\t([^\t]+)\t([\s\S]*)$/);
   if (!parts) return { value: raw.trim(), scope: null, origin: null };
   return { scope: parts[1], origin: parts[2], value: parts[3] };
 }
