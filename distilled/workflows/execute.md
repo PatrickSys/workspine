@@ -303,6 +303,7 @@ Create `.work/phases/{phase_dir}/{plan_id}-SUMMARY.md` with:
 ---
 phase: 01-foundation
 plan: 01
+status: complete
 runtime: codex-cli
 assurance: self_checked
 ---
