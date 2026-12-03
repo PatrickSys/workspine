@@ -1,0 +1,70 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { cleanup, createTempProject, readJson, runCliAsMain, setNonInteractiveStdin, withEnv } = require('./gsdd.helpers.cjs');
+
+test('update repairs a portable install after an unrelated Codex directory appears', async () => {
+  const project = createTempProject();
+  const home = createTempProject();
+  const restoreStdin = setNonInteractiveStdin();
+  try {
+    await withEnv({ GSDD_TEST_HOME: home, WORKSPINE_UPDATE_AWARENESS: '0' }, async () => {
+      const init = await runCliAsMain(project, ['init']);
+      assert.equal(init.exitCode, 0, init.output);
+      const manifest = path.join(project, '.work', 'generation-manifest.json');
+      assert.deepEqual(readJson(manifest).adapterSelection, []);
+
+      const skill = path.join(project, '.agents', 'skills', 'work-plan', 'SKILL.md');
+      const expectedSkill = fs.readFileSync(skill, 'utf8');
+      fs.writeFileSync(skill, 'stale portable skill\n');
+
+      const codex = path.join(project, '.codex');
+      fs.mkdirSync(codex);
+      const config = path.join(codex, 'config.toml');
+      fs.writeFileSync(config, 'model = "gpt-5.2"\n');
+
+      const update = await runCliAsMain(project, ['update']);
+      assert.equal(update.exitCode, 0, update.output);
+      assert.equal(fs.readFileSync(skill, 'utf8'), expectedSkill);
+      assert.deepEqual(readJson(manifest).adapterSelection, []);
+      assert.deepEqual(fs.readdirSync(codex), ['config.toml']);
+      assert.equal(fs.readFileSync(config, 'utf8'), 'model = "gpt-5.2"\n');
+    });
+  } finally {
+    restoreStdin();
+    cleanup(project);
+    cleanup(home);
+  }
+});
+
+test('update repairs a portable install in a repository that has CLAUDE.md', async () => {
+  const project = createTempProject();
+  const home = createTempProject();
+  const restoreStdin = setNonInteractiveStdin();
+  try {
+    await withEnv({ GSDD_TEST_HOME: home, WORKSPINE_UPDATE_AWARENESS: '0' }, async () => {
+      fs.writeFileSync(path.join(project, 'CLAUDE.md'), '# Project notes\n');
+      const setup = await runCliAsMain(project, ['setup', '--yes']);
+      assert.equal(setup.exitCode, 0, setup.output);
+      const manifest = path.join(project, '.work', 'generation-manifest.json');
+      assert.deepEqual(readJson(manifest).adapterSelection, []);
+      assert.equal(fs.existsSync(path.join(project, '.claude')), false);
+
+      const skill = path.join(project, '.agents', 'skills', 'work-plan', 'SKILL.md');
+      const expectedSkill = fs.readFileSync(skill, 'utf8');
+      fs.writeFileSync(skill, 'stale portable skill\n');
+
+      const update = await runCliAsMain(project, ['update']);
+      assert.equal(update.exitCode, 0, update.output);
+      assert.equal(fs.readFileSync(skill, 'utf8'), expectedSkill);
+      assert.deepEqual(readJson(manifest).adapterSelection, []);
+      assert.equal(fs.existsSync(path.join(project, '.claude')), false);
+      assert.equal(fs.readFileSync(path.join(project, 'CLAUDE.md'), 'utf8'), '# Project notes\n');
+    });
+  } finally {
+    restoreStdin();
+    cleanup(project);
+    cleanup(home);
+  }
+});
