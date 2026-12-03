@@ -998,7 +998,7 @@ function readArtifactMetadata(filePath) {
   for (const line of source.split(/\r?\n/)) {
     const match = line.match(/^\s*(status|result|approved|approval_status|authority|approved_by|completed|verification_status)\s*:\s*(.*?)\s*$/i);
     if (!match) continue;
-    const value = match[2].replace(/^['"]|['"]$/g, '').trim();
+    const value = cleanYamlValue(match[2]);
     metadata[match[1].toLowerCase()] = value;
   }
   return { content, metadata };
