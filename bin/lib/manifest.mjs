@@ -504,7 +504,7 @@ export function planAdapterGeneration({ cwd, planningDir, targets, manifest, sta
       // compatibility case where init may extend a consumer file before the
       // first local manifest exists. The adapter's bounded upsert preserves
       // everything outside that marker; an unmarked file remains a collision.
-      if (!hasManifest && target.adapter === 'agents') {
+      if (!hasManifest && relativePath === 'AGENTS.md') {
         const existing = readFileSync(absolutePath, 'utf-8');
         if (existing.includes('<!-- BEGIN GSDD -->') && existing.includes('<!-- END GSDD -->')) continue;
       }
