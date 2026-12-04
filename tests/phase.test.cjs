@@ -1280,6 +1280,31 @@ describe('Phase 29 lifecycle-state helper', () => {
     assert.strictEqual(state.counts.total, 1);
     assert.strictEqual(state.nextPhase.number, '1');
   });
+
+  test('find-phase lists the active milestone without archived phases', async () => {
+    writeProjectFile(tmpDir, '.work/ROADMAP.md', [
+      '# Roadmap',
+      '',
+      '<details>',
+      '<summary>v1.0 Completed Milestone</summary>',
+      '',
+      '- [x] **Phase 01: Archived Foundation**',
+      '',
+      '</details>',
+      '',
+      '### v1.1 Active Milestone',
+      '',
+      '- [ ] **Phase 01: Active Foundation**',
+      '',
+    ].join('\n'));
+
+    const result = await runCliAsMain(tmpDir, ['find-phase']);
+    assert.strictEqual(result.exitCode, 0, result.output);
+    const { phases, currentPhase } = JSON.parse(result.stdout);
+    const activePhase = { number: '01', name: 'Active Foundation', status: 'not_started' };
+    assert.deepStrictEqual(phases, [activePhase]);
+    assert.deepStrictEqual(currentPhase, activePhase);
+  });
 });
 
 describe('Phase 04 exact lifecycle identity and closure', () => {

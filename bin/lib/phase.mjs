@@ -7,6 +7,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync, statSy
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'path';
 import { output } from './cli-utils.mjs';
 import {
+  activeRoadmapLines,
   evaluateLifecycleState,
   evaluateNativePlanClosure,
   evaluateStandardPlanClosure,
@@ -50,8 +51,7 @@ function padPhase(n) {
 
 function parsePhaseStatuses(roadmap) {
   const phases = [];
-  const lines = roadmap.split('\n');
-  for (const line of lines) {
+  for (const line of activeRoadmapLines(roadmap)) {
     const match = line.match(PHASE_LINE_RE);
     if (match) {
       const rawStatus = match[1].toLowerCase();
