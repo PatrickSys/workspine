@@ -61,7 +61,7 @@ function parsePhaseStatuses(roadmap) {
       else if (rawStatus === 'ðÿ"„' || rawStatus === '🔄') status = 'in_progress';
       phases.push({
         number: match[2],
-        name: match[3].replace(/\*\*/g, '').split('-')[0].trim(),
+        name: match[3].replace(/\*\*/g, '').trim(),
         status,
       });
     }
