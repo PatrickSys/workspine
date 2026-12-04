@@ -7,7 +7,7 @@ const PHASE_LINE_RE = /^\s*[-*]\s*\[([ x-])\]\s*\*\*Phase\s+(\d+(?:\.\d+)*[a-z]?
 const PHASE_DETAIL_HEADING_RE = /^(#{3,})\s+Phase\s+(\d+(?:\.\d+)*[a-z]?)(?::|$)/i;
 const PHASE_DETAIL_STATUS_RE = /^\s*\*\*Status\*\*:\s*\[([ x-])\]/i;
 const ACTIVE_MILESTONE_HEADING_RE = /^#{2,3}\s+(v[^\s]+)\s+(.+)$/im;
-const MILESTONE_LEDGER_HEADING_RE = /^##\s+(?:✅\s+)?(v[^\s]+)\s*(?:—|-)?\s*(.*)$/i;
+const MILESTONE_LEDGER_HEADING_RE = /^##\s+(?:(✅)\s+)?(v[^\s]+)\s*(?:—|-)?\s*(.*)$/i;
 const DETAILS_OPEN_RE = /<details\b/i;
 const DETAILS_CLOSE_RE = /<\/details>/i;
 
@@ -927,8 +927,9 @@ function parseMilestoneLedger(content) {
     if (headingMatch) {
       if (current) entries.push(current);
       current = {
-        version: headingMatch[1],
-        title: headingMatch[2].trim(),
+        markedComplete: Boolean(headingMatch[1]),
+        version: headingMatch[2],
+        title: headingMatch[3].trim(),
         lines: [],
       };
       continue;
@@ -944,7 +945,7 @@ function parseMilestoneLedger(content) {
   return entries.map((entry) => {
     const section = entry.lines.join('\n');
     const statusMatch = section.match(/^- Status:\s*(.+)$/im);
-    const shipped = /(^- Status:\s*shipped$)|(^- Shipped:\s+)/im.test(section) || /^✅/.test(entry.title);
+    const shipped = entry.markedComplete || /(^- Status:\s*shipped$)|(^- Shipped:\s+)/im.test(section) || /^✅/.test(entry.title);
     return {
       version: entry.version,
       title: entry.title.replace(/^✅\s*/, ''),
