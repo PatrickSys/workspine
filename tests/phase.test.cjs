@@ -1421,6 +1421,25 @@ describe('Phase 04 exact lifecycle identity and closure', () => {
     assert.deepStrictEqual(JSON.parse(result.output).choices, ['phases/11-first', 'phases/11-second']);
   });
 
+  test('find-phase lists a native plan as incomplete until its execute artifact exists', async () => {
+    const phaseDir = '.work/milestone/phases/11-native';
+    const plan = `${phaseDir}/11-PLAN.md`;
+    const execute = `${phaseDir}/11-EXECUTE.md`;
+    const args = ['find-phase', 'milestone/phases/11-native'];
+    writeProjectFile(tmpDir, plan, '# plan\n');
+
+    const pending = await runCliAsMain(tmpDir, args);
+    assert.strictEqual(pending.exitCode, 0, pending.output);
+    assert.deepStrictEqual(JSON.parse(pending.stdout).incomplete, [plan]);
+
+    writeProjectFile(tmpDir, execute, '# execute\n');
+    const executed = await runCliAsMain(tmpDir, args);
+    assert.strictEqual(executed.exitCode, 0, executed.output);
+    const result = JSON.parse(executed.stdout);
+    assert.deepStrictEqual(result.summaries, [execute]);
+    assert.deepStrictEqual(result.incomplete, []);
+  });
+
   test('rejects malformed or duplicate --plan selectors in verify and preflight', async () => {
     const first = path.join(tmpDir, '.work', 'phases', '11-first');
     fs.writeFileSync(path.join(first, '11-PLAN.md'), '# plan\n');
