@@ -7,6 +7,7 @@ import { fileURLToPath } from 'url';
 import { writeFileAtomic } from './atomic-write.mjs';
 import { ADAPTER_SOURCE_FILES } from '../adapters/index.mjs';
 import {
+  findBoundedBlock,
   renderAgentsBoundedBlock,
   renderSkillContent,
   upsertBoundedBlock,
@@ -499,15 +500,15 @@ export function planAdapterGeneration({ cwd, planningDir, targets, manifest, sta
     }
 
     const owned = ownership?.get(relativePath);
+    const isRootGovernance = relativePath === 'AGENTS.md' && target.source === 'bin/adapters/agents.mjs';
+    // Validate before applying recovery or refreshing any generated files.
+    const rootBlock = isRootGovernance && (owned || !hasManifest)
+      ? findBoundedBlock(readFileSync(absolutePath, 'utf-8'))
+      : null;
     if (!owned) {
-      // A pre-existing AGENTS.md with the bounded marker is the one
-      // compatibility case where init may extend a consumer file before the
-      // first local manifest exists. The adapter's bounded upsert preserves
-      // everything outside that marker; an unmarked file remains a collision.
-      if (!hasManifest && target.adapter === 'agents') {
-        const existing = readFileSync(absolutePath, 'utf-8');
-        if (existing.includes('<!-- BEGIN GSDD -->') && existing.includes('<!-- END GSDD -->')) continue;
-      }
+      // The registry gives the legacy names the same root adapter producer.
+      // Only a valid bounded block can establish ownership before the first manifest.
+      if (!hasManifest && rootBlock) continue;
       const reason = hasManifest
         ? 'is not generation-manifest-owned'
         : 'exists without a generation manifest';
