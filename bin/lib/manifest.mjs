@@ -508,8 +508,8 @@ export function planAdapterGeneration({ cwd, planningDir, targets, manifest, sta
       // Init may refresh an existing bounded AGENTS.md before the first local
       // manifest exists. Setup can also request a first bounded insertion;
       // the adapter preserves everything outside the managed block.
+      if (!hasManifest && rootBlock) continue;
       if (!hasManifest && target.adapter === 'agents') {
-        if (rootBlock) continue;
         // First-time setup may append a bounded guide to this one consumer
         // file. Keep init/update collision rules and filesystem checks intact;
         // partial markers must be resolved rather than silently duplicated.
