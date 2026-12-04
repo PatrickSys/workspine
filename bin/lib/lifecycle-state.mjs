@@ -208,10 +208,7 @@ function normalizePhaseStatus(marker) {
   return 'not_started';
 }
 
-function parseActiveRoadmapPhases(roadmap) {
-  if (!roadmap) return [];
-
-  const phases = [];
+export function* activeRoadmapLines(roadmap) {
   let inDetails = false;
 
   for (const line of normalizeContent(roadmap).split('\n')) {
@@ -223,8 +220,13 @@ function parseActiveRoadmapPhases(roadmap) {
       inDetails = false;
       continue;
     }
-    if (inDetails) continue;
+    if (!inDetails) yield line;
+  }
+}
 
+function parseActiveRoadmapPhases(roadmap) {
+  const phases = [];
+  for (const line of activeRoadmapLines(roadmap)) {
     const match = line.match(PHASE_LINE_RE);
     if (!match) continue;
 
