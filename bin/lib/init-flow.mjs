@@ -163,6 +163,16 @@ export function preflightLocalInitRepair(ctx, runtime) {
   }
 }
 
+function resolveUpdatePlatforms(manifest, adapters) {
+  if (Array.isArray(manifest?.adapterSelection)) {
+    return manifest.adapterSelection.filter((name) => typeof name === 'string');
+  }
+  const manifestPlatforms = [...new Set(Object.values(manifest?.adapterFiles ?? {})
+    .map((entry) => entry && typeof entry === 'object' ? entry.adapter : null)
+    .filter((name) => typeof name === 'string'))];
+  return manifestPlatforms.length > 0 ? manifestPlatforms : detectPlatforms(adapters);
+}
+
 /**
  * Read-only structural preflight for repository update repair guidance. Missing
  * native targets are allowed here because health orders their init repair
@@ -188,12 +198,7 @@ export function preflightLocalUpdateRepair(ctx) {
       effectiveManifest = historicalBridge.manifest;
       replacementHashes = historicalBridge.replacementHashes;
     }
-    const manifestPlatforms = Array.isArray(effectiveManifest?.adapterSelection)
-      ? effectiveManifest.adapterSelection.filter((name) => typeof name === 'string')
-      : [...new Set(Object.values(effectiveManifest?.adapterFiles ?? {})
-        .map((entry) => entry && typeof entry === 'object' ? entry.adapter : null)
-        .filter((name) => typeof name === 'string'))];
-    const platforms = manifestPlatforms.length > 0 ? manifestPlatforms : detectPlatforms(updateCtx.adapters);
+    const platforms = resolveUpdatePlatforms(effectiveManifest, updateCtx.adapters);
     const adaptersToUpdate = resolveAdapters(updateCtx.adapters, platforms);
     const writerPlatforms = [...new Set([...platforms, ...adaptersToUpdate.map((adapter) => adapter.name)])];
     const targets = getLocalAdapterTargets(updateCtx.adapters, updateCtx.workflows, writerPlatforms);
@@ -513,12 +518,7 @@ export function createCmdUpdate(ctx) {
       process.exitCode = 1;
       return;
     }
-    const manifestPlatforms = Array.isArray(effectiveManifest?.adapterSelection)
-      ? effectiveManifest.adapterSelection.filter((name) => typeof name === 'string')
-      : [...new Set(Object.values(effectiveManifest?.adapterFiles ?? {})
-        .map((entry) => entry && typeof entry === 'object' ? entry.adapter : null)
-        .filter((name) => typeof name === 'string'))];
-    const platforms = manifestPlatforms.length > 0 ? manifestPlatforms : detectPlatforms(ctx.adapters);
+    const platforms = resolveUpdatePlatforms(effectiveManifest, ctx.adapters);
     const adaptersToUpdate = resolveAdapters(ctx.adapters, platforms);
     const writerPlatforms = [...new Set([...platforms, ...adaptersToUpdate.map((adapter) => adapter.name)])];
     const localAdapterTargets = getLocalAdapterTargets(ctx.adapters, ctx.workflows, writerPlatforms);
