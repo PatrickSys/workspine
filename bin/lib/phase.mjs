@@ -10,6 +10,7 @@ import {
   evaluateLifecycleState,
   evaluateNativePlanClosure,
   evaluateStandardPlanClosure,
+  findUnpairedPlanArtifacts,
   normalizePhaseToken,
   readPlanStatus,
   resolveLifecyclePlanSelection,
@@ -1242,8 +1243,10 @@ export function cmdFindPhase(...args) {
     const historicalArtifacts = isNative
       ? []
       : lifecycle.historicalPhaseArtifacts.filter((artifact) => artifact.phaseToken === selection.candidate.phaseToken && (selection.candidate.dir === null || artifact.dir === selection.candidate.dir));
+    const companionKind = isNative ? 'execute' : 'summary';
     const plans = sortArtifactPaths(artifacts.filter((artifact) => artifact.kind === 'plan').map((artifact) => artifact.displayPath));
-    const summaries = sortArtifactPaths(artifacts.filter((artifact) => artifact.kind === (isNative ? 'execute' : 'summary')).map((artifact) => artifact.displayPath));
+    const summaries = sortArtifactPaths(artifacts.filter((artifact) => artifact.kind === companionKind).map((artifact) => artifact.displayPath));
+    const incomplete = sortArtifactPaths(findUnpairedPlanArtifacts(artifacts, { companionKind }).map((artifact) => artifact.displayPath));
 
     output({
       phase: selection.candidate.phaseToken,
@@ -1257,7 +1260,7 @@ export function cmdFindPhase(...args) {
         summaries: sortArtifactPaths(historicalArtifacts.filter((artifact) => artifact.kind === 'summary').map((artifact) => artifact.displayPath)),
       },
       hasResearch: existsSync(researchDir) && readdirSync(researchDir).length > 0,
-      incomplete: plans.filter((p) => !summaries.some((s) => s.replace('SUMMARY', '') === p.replace('PLAN', ''))),
+      incomplete,
     });
     return;
   }
