@@ -1201,6 +1201,35 @@ describe('global install pressure loop', () => {
     }
   });
 
+  test('global update blocks every write when a detected runtime is missing its ownership manifest', async () => {
+    const homeDir = createTempProject();
+    const repoDir = createTempProject();
+    try {
+      await withEnv({ GSDD_TEST_HOME: homeDir }, async () => {
+        const install = await runCliAsMain(repoDir, ['install', '--global', '--tools', 'claude,codex']);
+        assert.strictEqual(install.exitCode, 0, install.output);
+        fs.unlinkSync(path.join(homeDir, '.codex', 'workspine-file-manifest.json'));
+        fs.unlinkSync(path.join(homeDir, '.claude', 'skills', 'work-plan', 'SKILL.md'));
+        const before = snapshotTree(homeDir);
+
+        const health = await runCliAsMain(repoDir, ['health', '--global', '--json']);
+        assert.strictEqual(health.exitCode, 1, health.output);
+        assert.ok(JSON.parse(health.stdout).errors.some(({ message }) =>
+          message === 'codex: workspine-file-manifest.json is manifest-missing'));
+
+        for (const flags of [['--dry-run'], []]) {
+          const update = await runCliAsMain(repoDir, ['update', '--global', ...flags]);
+          assert.strictEqual(update.exitCode, 1, update.output);
+          assert.match(update.output, /codex:[\s\S]*unowned/i);
+          assert.deepStrictEqual(snapshotTree(homeDir), before);
+        }
+      });
+    } finally {
+      cleanup(homeDir);
+      cleanup(repoDir);
+    }
+  });
+
   test('global ownership discovery does not infer native ownership from shared agent-skills manifest', async () => {
     const homeDir = createTempProject();
     const repoDir = createTempProject();
@@ -1212,6 +1241,7 @@ describe('global install pressure loop', () => {
         await captureLogs(() => gsdd.cmdInstall('--global', '--tools', 'opencode'));
         fs.unlinkSync(path.join(homeDir, '.config', 'opencode', 'workspine-file-manifest.json'));
         fs.rmSync(path.join(homeDir, '.config', 'opencode', 'commands'), { recursive: true, force: true });
+        fs.rmSync(path.join(homeDir, '.config', 'opencode', 'agents'), { recursive: true, force: true });
         const { getManifestOwnedGlobalTargets, resolveGlobalInstallRoots } = await import(`${pathToFileURL(path.join(__dirname, '..', 'bin', 'lib', 'global-install.mjs')).href}?t=${Date.now()}-shared-discovery`);
         const roots = resolveGlobalInstallRoots({ homeDir, env: { XDG_CONFIG_HOME: path.join(homeDir, '.config') } });
         const ownedTargets = getManifestOwnedGlobalTargets({ roots });

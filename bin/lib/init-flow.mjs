@@ -41,7 +41,7 @@ import { ensureWorkStructure } from './work-context.mjs';
 import { workflowId } from './workflows.mjs';
 import {
   collectGlobalInstallSpecs,
-  getGlobalHealthTargets,
+  getGlobalReconciliationTargets,
   resolveGlobalInstallRoots,
 } from './global-install.mjs';
 import { evaluateGlobalRuntimeFreshness } from './runtime-freshness.mjs';
@@ -53,7 +53,7 @@ function printRepoUpdateBoundary(ctx, { failed = false } = {}) {
 
   try {
     const roots = resolveGlobalInstallRoots(ctx.globalInstallRootOptions);
-    const targets = getGlobalHealthTargets({ roots, ctx });
+    const targets = getGlobalReconciliationTargets({ roots, ctx });
     if (targets.length === 0) return;
     const specs = targets.flatMap((target) => collectGlobalInstallSpecs({ target, roots, ctx }));
     const freshness = evaluateGlobalRuntimeFreshness({ specs });

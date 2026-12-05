@@ -587,11 +587,11 @@ export function getManifestOwnedGlobalTargets({ roots = resolveGlobalInstallRoot
 }
 
 /**
- * Global health must also inspect a partially lost ownership set when native
- * Workspine-looking files remain. Shared agent-skills ownership alone is not
- * enough to infer OpenCode/Codex/Copilot ownership.
+ * Health and update both inspect partially owned installations when native
+ * Workspine files remain. Shared agent-skills ownership alone is not enough
+ * to infer OpenCode/Codex/Copilot ownership.
  */
-export function getGlobalHealthTargets({ roots = resolveGlobalInstallRoots(), ctx } = {}) {
+export function getGlobalReconciliationTargets({ roots = resolveGlobalInstallRoots(), ctx } = {}) {
   const pathPresentOrUnreadable = (filePath) => {
     try {
       lstatSync(filePath);
@@ -684,7 +684,7 @@ export function createCmdGlobalUpdate(ctx) {
       return;
     }
     const roots = resolveGlobalInstallRoots(ctx.globalInstallRootOptions);
-    const targets = getManifestOwnedGlobalTargets({ roots });
+    const targets = getGlobalReconciliationTargets({ roots, ctx });
     return reconcileGlobalTargets({ ctx, targets, dryRun, heading: 'update' });
   };
 }

@@ -17,7 +17,7 @@ import {
 } from './runtime-freshness.mjs';
 import {
   collectGlobalInstallSpecs,
-  getGlobalHealthTargets,
+  getGlobalReconciliationTargets,
   resolveGlobalInstallRoots,
 } from './global-install.mjs';
 import {
@@ -43,7 +43,7 @@ export function buildGlobalHealthReport(ctx, healthArgs = []) {
     return { status: 'broken', errors: [{ id: 'G1', severity: 'ERROR', message, fix: 'Remove --workspace-root from global health.' }], warnings: [], info: [], humanMessage: message };
   }
   const roots = resolveGlobalInstallRoots(ctx.globalInstallRootOptions);
-  const targets = getGlobalHealthTargets({ roots, ctx });
+  const targets = getGlobalReconciliationTargets({ roots, ctx });
   if (targets.length === 0) {
     const message = 'No manifest-owned global install targets found. Run `npx -y workspine install --global --tools <target>` first.';
     return { status: 'broken', errors: [{ id: 'G1', severity: 'ERROR', message, fix: message }], warnings: [], info: [], humanMessage: message };
