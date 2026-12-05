@@ -103,8 +103,7 @@ function fail(message) {
   process.exitCode = 1;
 }
 
-function setupMigrationMessage(state) {
-  const message = stateAuthorityGate(state).message;
+function setupMigrationMessage(message) {
   return message.replace(/npx -y workspine init --migrate/g, 'npx -y workspine setup --migrate');
 }
 
@@ -163,7 +162,8 @@ export function createCmdSetup(ctx) {
       console.log(`Workspine state already exists at ${root}. No files were written. Run \`npx -y workspine update\` to refresh generated surfaces or \`npx -y workspine health\` to inspect it.`);
       return;
     }
-    if (state.status !== 'fresh' && state.status !== 'current' && !migrate) {
+    const gate = stateAuthorityGate(state);
+    if (!gate.allowed && !(state.status === 'legacy_migratable' && migrate)) {
       if (state.status === 'legacy_migratable' && interactive) {
         const accepted = await (ctx.setupPromptApi?.confirmLegacyMigration
           ? ctx.setupPromptApi.confirmLegacyMigration({ benefit: 'This keeps one supported Workspine state root.' })
@@ -178,7 +178,7 @@ export function createCmdSetup(ctx) {
         if (!accepted) return fail('Setup cancelled; legacy state was not changed. Run `npx -y workspine setup --migrate` when ready.');
         migrate = true;
       } else {
-        return fail(setupMigrationMessage(state));
+        return fail(setupMigrationMessage(gate.message));
       }
     }
 
