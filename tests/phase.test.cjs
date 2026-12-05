@@ -1625,6 +1625,20 @@ describe('Phase 30 lifecycle-preflight helper', () => {
     assert.strictEqual(output.default_annotations_path, '.work/.local/control-map.annotations.json');
   });
 
+  test('control-map counts upstream divergence when Git status hides ahead/behind counts', async () => {
+    initPreflightGitWorkspace(tmpDir);
+    git(['switch', '-c', 'upstream'], tmpDir);
+    git(['commit', '--allow-empty', '-m', 'upstream change'], tmpDir);
+    git(['switch', 'main'], tmpDir);
+    git(['branch', '--set-upstream-to=upstream'], tmpDir);
+    git(['config', 'status.aheadBehind', 'false'], tmpDir);
+
+    const { buildControlMap } = await importControlMapModule();
+    const output = buildControlMap({ workspaceRoot: tmpDir });
+
+    assert.deepStrictEqual(output.canonical_worktree.ahead_behind, { ahead: 0, behind: 1 });
+  });
+
   test('control-map reports checkpoint and annotation labels from the resolved .work state dir', async () => {
     const workRoot = createGsddTempProject();
     try {
