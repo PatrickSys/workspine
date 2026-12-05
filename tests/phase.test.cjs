@@ -251,6 +251,19 @@ describe('Phase 18 deterministic CLI mechanics', () => {
     assert.strictEqual(fs.readFileSync(target, 'utf-8'), 'step 18\nphase 18\n');
   });
 
+  test('file-op regex-sub replaces the first match when the regex is sticky and non-global', async () => {
+    const target = path.join(tmpDir, '.work', 'sticky.txt');
+    fs.writeFileSync(target, 'phasephase');
+
+    const result = await runCliAsMain(tmpDir, ['file-op', 'regex-sub', '.work/sticky.txt', 'phase', 'step', '--flags', 'y']);
+    assert.strictEqual(result.exitCode, 0, result.output);
+
+    const output = JSON.parse(result.output);
+    assert.strictEqual(output.replacements, 1);
+    assert.strictEqual(output.changed, true);
+    assert.strictEqual(fs.readFileSync(target, 'utf-8'), 'stepphase');
+  });
+
   test('file-op delete fails loudly when a contract-significant file is missing', async () => {
     const result = await runCliAsMain(tmpDir, ['file-op', 'delete', '.work/.continue-here.md']);
     assert.notStrictEqual(result.exitCode, 0, 'missing delete should fail');

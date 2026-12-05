@@ -163,7 +163,7 @@ function cmdRegexSub(cwd, args) {
     const matches = source.match(regex);
     replacementCount = matches ? matches.length : 0;
   } else {
-    replacementCount = regex.test(source) ? 1 : 0;
+    replacementCount = source.search(regex) !== -1 ? 1 : 0;
   }
 
   if (replacementCount === 0) {
