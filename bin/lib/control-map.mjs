@@ -280,6 +280,7 @@ function readGitWorktree(pathValue, workspaceRoot, { includeIgnoredPaths = false
     'status',
     '--short',
     '--branch',
+    '--ahead-behind',
     ...(includeIgnoredPaths ? ['--ignored'] : []),
     '--untracked-files=all',
   ]);
