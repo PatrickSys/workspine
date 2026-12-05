@@ -259,9 +259,9 @@ describe('gsdd journey', () => {
     writeFile(`${delivery}/01-VERIFY.md`, '---\nstatus: passed\n---\n');
     writeFile(`${milestone}/phases/02-docs/02-PLAN.md`, '---\nstatus: planned\n---\n');
 
-    const close = await runCliAsMain(tmpDir, ['phase-status', 'milestone/phases/01-delivery', 'done']);
+    const close = await runCliAsMain(tmpDir, ['phase-status', 'milestone/phases/01-delivery', 'done', '--no-update-notice']);
     assert.strictEqual(close.exitCode, 0, close.output);
-    assert.strictEqual(JSON.parse(close.output).changed, true);
+    assert.strictEqual(JSON.parse(close.stdout).changed, true);
 
     const jsonResult = await runCliAsMain(tmpDir, ['journey', '--json']);
     assert.strictEqual(jsonResult.exitCode, 0, jsonResult.output);
