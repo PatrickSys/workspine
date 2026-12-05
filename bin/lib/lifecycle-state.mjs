@@ -224,7 +224,7 @@ export function* activeRoadmapLines(roadmap) {
   }
 }
 
-function parseActiveRoadmapPhases(roadmap) {
+export function parseActiveRoadmapPhases(roadmap) {
   const phases = [];
   for (const line of activeRoadmapLines(roadmap)) {
     const match = line.match(PHASE_LINE_RE);

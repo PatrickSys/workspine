@@ -4,7 +4,7 @@ import { execFileSync } from 'child_process';
 import { existsSync, readdirSync, readFileSync, statSync } from 'fs';
 import { basename, join, relative } from 'path';
 import { output, parseFlagValue } from './cli-utils.mjs';
-import { collectNativePhaseArtifacts, evaluateLifecycleState, normalizePhaseToken, partitionPlanChains, readPlanStatus } from './lifecycle-state.mjs';
+import { collectNativePhaseArtifacts, evaluateLifecycleState, normalizePhaseToken, parseActiveRoadmapPhases, partitionPlanChains, readPlanStatus } from './lifecycle-state.mjs';
 import { assertStateAuthority, resolveStateDir } from './state-dir.mjs';
 import { getWorkPaths, readDecisionRecords, resolveActiveMilestoneDir } from './work-context.mjs';
 import { resolveWorkspaceContext } from './workspace-root.mjs';
@@ -92,14 +92,22 @@ function readPhases(milestoneDir, workspaceRoot, stateDir) {
     collectNativePhaseArtifacts({ workspaceRoot, phasesDir }),
     { companionKinds: ['execute', 'verification'] }
   );
+  const roadmapStatuses = new Map();
+  for (const { number, status } of parseActiveRoadmapPhases(readFileSafely(join(milestoneDir, 'ROADMAP.md')))) {
+    // An ambiguous roadmap entry cannot override the plan status.
+    roadmapStatuses.set(number, roadmapStatuses.has(number) ? null : status);
+  }
+  const historicalArtifacts = new Set(partition.historicalArtifacts);
   const identityPrefix = relative(stateDir, phasesDir).replace(/\\/g, '/');
   const classified = [...partition.currentArtifacts, ...partition.historicalArtifacts]
     .filter((artifact) => artifact.kind === 'plan')
     .map((plan) => {
       const content = readFileSafely(plan.path);
+      const planStatus = normalizeStatus(content === null ? null : readPlanStatus(content));
+      const roadmapStatus = historicalArtifacts.has(plan) ? null : roadmapStatuses.get(plan.phaseToken);
       return {
         dir: plan.dir || plan.name,
-        status: normalizeStatus(content === null ? null : readPlanStatus(content)),
+        status: roadmapStatus ?? planStatus,
         identity: `${identityPrefix}/${plan.dir}`,
         plan: relative(stateDir, plan.path).replace(/\\/g, '/'),
       };

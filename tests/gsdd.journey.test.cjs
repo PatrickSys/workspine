@@ -249,6 +249,31 @@ describe('gsdd journey', () => {
     }]);
   });
 
+  test('shows a native phase as done after phase-status closes its roadmap entry', async () => {
+    const milestone = '.work/milestone';
+    const delivery = `${milestone}/phases/01-delivery`;
+    writeFile(`${milestone}/MILESTONE.md`, '---\nstatus: in_progress\n---\n');
+    writeFile(`${milestone}/ROADMAP.md`, '# Roadmap\n\n- [ ] **Phase 1: Delivery**\n- [ ] **Phase 2: Docs**\n');
+    writeFile(`${delivery}/01-PLAN.md`, '---\nstatus: planned\n---\n');
+    writeFile(`${delivery}/01-EXECUTE.md`, '---\nstatus: complete\n---\n');
+    writeFile(`${delivery}/01-VERIFY.md`, '---\nstatus: passed\n---\n');
+    writeFile(`${milestone}/phases/02-docs/02-PLAN.md`, '---\nstatus: planned\n---\n');
+
+    const close = await runCliAsMain(tmpDir, ['phase-status', 'milestone/phases/01-delivery', 'done']);
+    assert.strictEqual(close.exitCode, 0, close.output);
+    assert.strictEqual(JSON.parse(close.output).changed, true);
+
+    const jsonResult = await runCliAsMain(tmpDir, ['journey', '--json']);
+    assert.strictEqual(jsonResult.exitCode, 0, jsonResult.output);
+    const [active] = JSON.parse(jsonResult.output).milestones;
+    assert.deepStrictEqual(active.phases.map(({ status }) => status), ['done', 'not_started']);
+
+    const result = await runCliAsMain(tmpDir, ['journey']);
+    assert.strictEqual(result.exitCode, 0, result.output);
+    assert.match(result.output, /milestone\s+\[#####_____\]\s+in_progress/);
+    assert.match(result.output, /phase 01 delivery\s+\[x\] done/);
+  });
+
   test('surfaces root roadmap read failures instead of returning nested fallback JSON', async () => {
     writeMilestone('m1-delivery', 'in_progress', {
       '00-history': '---\nstatus: shipped\n---\n',
