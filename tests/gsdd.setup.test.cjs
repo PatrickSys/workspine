@@ -167,6 +167,18 @@ describe('gsdd setup facade', () => {
     assert.strictEqual(hidden.exitCode, 0, hidden.output);
   });
 
+  test('migration dry run refuses split-root state without writing', async () => {
+    writeFile(path.join(tmpDir, '.planning', 'config.json'), '{"initVersion":"v1.1"}\n');
+    writeFile(path.join(tmpDir, '.work', 'config.json'), '{"initVersion":"v1.1"}\n');
+    const before = snapshotTree(tmpDir);
+
+    const result = runInstalled(path.join(ROOT, 'bin', 'gsdd.mjs'), tmpDir, ['setup', '--migrate', '--dry-run']);
+
+    assert.strictEqual(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stderr, /Refusing split-root state/);
+    assert.deepStrictEqual(snapshotTree(tmpDir), before);
+  });
+
   test('headless setup without consent fails closed', async () => {
     const result = await runCliAsMain(tmpDir, ['setup']);
     assert.strictEqual(result.exitCode, 1);
