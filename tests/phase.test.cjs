@@ -1305,6 +1305,27 @@ describe('Phase 29 lifecycle-state helper', () => {
     assert.deepStrictEqual(phases, [activePhase]);
     assert.deepStrictEqual(currentPhase, activePhase);
   });
+
+  test('find-phase includes an indented roadmap entry when choosing the current phase', async () => {
+    writeProjectFile(tmpDir, '.work/ROADMAP.md', [
+      '# Roadmap',
+      '',
+      '## Phases',
+      '  - [-] **Phase 01: Finish importing records**',
+      '- [ ] **Phase 02: Export records**',
+      '',
+    ].join('\n'));
+
+    const result = await runCliAsMain(tmpDir, ['find-phase']);
+    assert.strictEqual(result.exitCode, 0, result.output);
+    const { phases, currentPhase } = JSON.parse(result.stdout);
+    const activePhase = { number: '01', name: 'Finish importing records', status: 'in_progress' };
+    assert.deepStrictEqual(phases, [
+      activePhase,
+      { number: '02', name: 'Export records', status: 'not_started' },
+    ]);
+    assert.deepStrictEqual(currentPhase, activePhase);
+  });
 });
 
 describe('Phase 04 exact lifecycle identity and closure', () => {
