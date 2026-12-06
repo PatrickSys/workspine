@@ -11,7 +11,7 @@ At the start of status reporting, run `node .work/bin/gsdd.mjs control-map --jso
 </control_map>
 
 <prerequisites>
-`.work/` must exist. If this is a first run, use `npx -y workspine setup` (or `npx -y workspine setup -y` headlessly); `gsdd init` remains a compatibility alias.
+`.work/` must exist. If this is a first run, use `npx -y workspine setup` (or `npx -y workspine setup -y` headlessly); `npx -y workspine init` remains available for lower-level scripted setup.
 
 This is a read-only workflow. No files are created, modified, or deleted. If `.work/` does not exist, tell the user to run `npx -y workspine setup` (or `npx -y workspine setup -y` headlessly) and stop.
 </prerequisites>

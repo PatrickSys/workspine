@@ -258,7 +258,7 @@ export function cmdModels(...modelArgs) {
     case 'clear':
       return cmdModelsClearRuntimeOverride(modelArgs.slice(1), cwd);
     default:
-      console.error('Usage: gsdd models [show|profile|agent-profile|clear-agent-profile|set|clear]');
+      console.error('Usage: workspine models [show|profile|agent-profile|clear-agent-profile|set|clear]');
       process.exitCode = 1;
   }
 }
@@ -316,7 +316,7 @@ function cmdModelsShow(cwd) {
       opencode: ocDetected,
     },
     hints: (!ocCheckerOverride || !ocExplorerOverride) ? {
-      opencode: 'OpenCode currently inherits its runtime model unless you set an explicit override. Use gsdd models set --runtime opencode --agent <agent-id> --model <provider/model-id> to inject an explicit agent model.',
+      opencode: 'OpenCode currently inherits its runtime model unless you set an explicit override. Use workspine models set --runtime opencode --agent <agent-id> --model <provider/model-id> to inject an explicit agent model.',
     } : undefined,
   });
 }
@@ -329,7 +329,7 @@ function cmdModelsProfile(profile, cwd) {
   }
 
   if (!isProjectInitialized(cwd)) {
-    console.error('ERROR: Project not initialized. Run gsdd init first.');
+    console.error('ERROR: Project not initialized. Run workspine init first.');
     process.exitCode = 1;
     return;
   }
@@ -344,7 +344,7 @@ function cmdModelsProfile(profile, cwd) {
   result.config.modelProfile = profile;
   writeProjectConfig(result.config, cwd);
   console.log(`  - set modelProfile to ${profile}`);
-  console.log('  Run gsdd update to regenerate adapter files.');
+  console.log('  Run workspine update to regenerate adapter files.');
 }
 
 function cmdModelsAgentProfile(args, cwd) {
@@ -363,7 +363,7 @@ function cmdModelsAgentProfile(args, cwd) {
   }
 
   if (!isProjectInitialized(cwd)) {
-    console.error('ERROR: Project not initialized. Run gsdd init first.');
+    console.error('ERROR: Project not initialized. Run workspine init first.');
     process.exitCode = 1;
     return;
   }
@@ -379,7 +379,7 @@ function cmdModelsAgentProfile(args, cwd) {
   result.config.agentModelProfiles[agent] = profile;
   writeProjectConfig(result.config, cwd);
   console.log(`  - set ${agent} semantic profile to ${profile}`);
-  console.log('  Run gsdd update to regenerate adapter files.');
+  console.log('  Run workspine update to regenerate adapter files.');
 }
 
 function cmdModelsClearAgentProfile(args, cwd) {
@@ -391,7 +391,7 @@ function cmdModelsClearAgentProfile(args, cwd) {
   }
 
   if (!isProjectInitialized(cwd)) {
-    console.error('ERROR: Project not initialized. Run gsdd init first.');
+    console.error('ERROR: Project not initialized. Run workspine init first.');
     process.exitCode = 1;
     return;
   }
@@ -411,7 +411,7 @@ function cmdModelsClearAgentProfile(args, cwd) {
   }
   writeProjectConfig(result.config, cwd);
   console.log(`  - cleared semantic profile override for ${agent}`);
-  console.log('  Run gsdd update to regenerate adapter files.');
+  console.log('  Run workspine update to regenerate adapter files.');
 }
 
 function cmdModelsSetRuntimeOverride(args, cwd) {
@@ -441,7 +441,7 @@ function cmdModelsSetRuntimeOverride(args, cwd) {
   }
 
   if (!isProjectInitialized(cwd)) {
-    console.error('ERROR: Project not initialized. Run gsdd init first.');
+    console.error('ERROR: Project not initialized. Run workspine init first.');
     process.exitCode = 1;
     return;
   }
@@ -458,7 +458,7 @@ function cmdModelsSetRuntimeOverride(args, cwd) {
   result.config.runtimeModelOverrides[runtime][agent] = model.trim();
   writeProjectConfig(result.config, cwd);
   console.log(`  - set ${runtime} runtime override for ${agent}`);
-  console.log('  Run gsdd update to regenerate adapter files.');
+  console.log('  Run workspine update to regenerate adapter files.');
 }
 
 function cmdModelsClearRuntimeOverride(args, cwd) {
@@ -477,7 +477,7 @@ function cmdModelsClearRuntimeOverride(args, cwd) {
   }
 
   if (!isProjectInitialized(cwd)) {
-    console.error('ERROR: Project not initialized. Run gsdd init first.');
+    console.error('ERROR: Project not initialized. Run workspine init first.');
     process.exitCode = 1;
     return;
   }
@@ -500,13 +500,13 @@ function cmdModelsClearRuntimeOverride(args, cwd) {
   }
   writeProjectConfig(result.config, cwd);
   console.log(`  - cleared ${runtime} runtime override for ${agent}`);
-  console.log('  Run gsdd update to regenerate adapter files.');
+  console.log('  Run workspine update to regenerate adapter files.');
 }
 
 // --- The rigor knob ---------------------------------------------------------
-// gsdd rigor                      -> show the current level + per-step overrides
-// gsdd rigor <low|medium|high|max>-> set the project-wide level
-// gsdd rigor <plan|execute|verify> <level> -> override a single step
+// workspine rigor                      -> show the current level + per-step overrides
+// workspine rigor <low|medium|high|max>-> set the project-wide level
+// workspine rigor <plan|execute|verify> <level> -> override a single step
 
 function describeRigorFlags(config) {
   const w = config.workflow ?? {};
@@ -582,7 +582,7 @@ export function cmdRigor(...rigorArgs) {
   if (RIGOR_STEPS.includes(first)) return cmdRigorSetStep(first, normalizedSecond, cwd);
   if (RIGOR_LEVELS.includes(normalizedFirst)) return cmdRigorSetProfile(normalizedFirst, cwd);
   console.error(
-    `ERROR: Invalid rigor argument "${first}". Usage: gsdd rigor [show | ${RIGOR_LEVELS.join('|')} | <${RIGOR_STEPS.join('|')}> <level>]`,
+    `ERROR: Invalid rigor argument "${first}". Usage: workspine rigor [show | ${RIGOR_LEVELS.join('|')} | <${RIGOR_STEPS.join('|')}> <level>]`,
   );
   process.exitCode = 1;
 }
@@ -627,7 +627,7 @@ function cmdRigorShow(cwd) {
 
 function cmdRigorSetProfile(level, cwd) {
   if (!isProjectInitialized(cwd)) {
-    console.error('ERROR: Project not initialized. Run gsdd init first.');
+    console.error('ERROR: Project not initialized. Run workspine init first.');
     process.exitCode = 1;
     return;
   }
@@ -657,7 +657,7 @@ function cmdRigorSetStep(step, level, cwd) {
     return;
   }
   if (!isProjectInitialized(cwd)) {
-    console.error('ERROR: Project not initialized. Run gsdd init first.');
+    console.error('ERROR: Project not initialized. Run workspine init first.');
     process.exitCode = 1;
     return;
   }

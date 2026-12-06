@@ -1,6 +1,6 @@
 /**
  * GSDD next-card snapshot
- * Locks the plain boxed `gsdd next` card to a golden fixture.
+ * Locks the plain boxed local next-helper card to a golden fixture.
  */
 
 const { test, describe } = require('node:test');

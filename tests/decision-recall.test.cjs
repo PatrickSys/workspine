@@ -610,7 +610,7 @@ describe('S1 decision recall loop', () => {
     const beforeBarePromotion = fs.readFileSync(candidatePath);
     result = await runCliAsMain(root, ['decisions', 'promote', candidateCapture.record.id]);
     assert.strictEqual(result.exitCode, 1, result.output);
-    assert.match(result.output, /Usage: gsdd decisions/);
+    assert.match(result.output, /Usage: workspine decisions/);
     assert.deepStrictEqual(fs.readFileSync(candidatePath), beforeBarePromotion);
     const stillCandidate = readDecisionRecords(path.join(root, '.work')).records.find((entry) => entry.meta.id === candidateCapture.record.id);
     assert.strictEqual(stillCandidate?.meta.status, 'candidate');
@@ -656,7 +656,7 @@ describe('S1 decision recall loop', () => {
     assert.match(result.output, new RegExp(`cannot promote record with status active`));
     result = await runCliAsMain(root, ['decisions', 'invalidate', candidateId]);
     assert.strictEqual(result.exitCode, 1);
-    assert.match(result.output, /Usage: gsdd decisions/);
+    assert.match(result.output, /Usage: workspine decisions/);
     result = await runCliAsMain(root, ['decisions', 'invalidate', candidateId, '--reason', 'Replaced']);
     assert.strictEqual(result.exitCode, 0, result.output);
     const invalidated = readDecisionRecords(workDir).records.find((entry) => entry.meta.id === candidateId);
@@ -744,7 +744,7 @@ describe('S1 decision recall loop', () => {
     ]) {
       result = await runCliAsMain(root, ['decisions', 'promote', candidateId, ...args]);
       assert.strictEqual(result.exitCode, 1, `${args.join(' ')} unexpectedly succeeded: ${result.output}`);
-      assert.match(result.output, /Usage: gsdd decisions/);
+      assert.match(result.output, /Usage: workspine decisions/);
       assert.deepStrictEqual(fs.readFileSync(candidatePath), candidateBytes, `${args.join(' ')} changed the candidate`);
     }
 

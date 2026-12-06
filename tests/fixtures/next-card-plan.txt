@@ -9,5 +9,5 @@
 │                                                              │
 │  Waiting on you:  no                                         │
 │                                                              │
-│  Stuck?  Run: gsdd next --format human                       │
+│  Stuck?  Run: node .work/bin/gsdd.mjs next --format human    │
 └──────────────────────────────────────────────────────────────┘

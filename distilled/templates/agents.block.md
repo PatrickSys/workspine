@@ -18,4 +18,4 @@ Rules:
 5. Do not pollute core workflows with vendor-specific syntax; workflow entry lives in `.agents/skills/`, helpers in `.work/bin/`, and native adapters in their tool-specific directories.
 6. Git guidance in `.work/config.json` -> `gitProtocol` is advisory; follow the repo's own conventions first.
 
-If `.work/` is missing, run `npx -y workspine init` then `work-new-project`; bare `gsdd init` is equivalent only when globally installed.
+If `.work/` is missing, run `npx -y workspine setup` then `work-new-project`. For lower-level scripted setup, use `npx -y workspine init`.
