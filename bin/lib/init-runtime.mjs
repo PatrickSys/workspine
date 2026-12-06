@@ -360,10 +360,10 @@ export function findInvalidFlag(command, commandArgs = []) {
         return 'Flag --workspace-root requires a value\nUsage: --workspace-root <path>';
       }
       if (command === 'remember' && token === '--for') {
-        return 'Flag --for requires a value\nUsage: gsdd remember "<text>" --type <decision|lesson|rule> --scope <repo|global> [--for <ref>]';
+        return 'Flag --for requires a value\nUsage: workspine remember "<text>" --type <decision|lesson|rule> --scope <repo|global> [--for <ref>]';
       }
       if (command === 'decisions' && ['--authority', '--approval-ref'].includes(token)) {
-        return `Flag ${token} requires a value\nUsage: gsdd decisions query "<terms>" [--path <path>] | promote <id> --authority owner --approval-ref <non-sensitive-ref> | reject <id> [--reason <text>] | invalidate <id> --reason <text>`;
+        return `Flag ${token} requires a value\nUsage: workspine decisions query "<terms>" [--path <path>] | promote <id> --authority owner --approval-ref <non-sensitive-ref> | reject <id> [--reason <text>] | invalidate <id> --reason <text>`;
       }
       return `Flag ${token} requires a value`;
     }
@@ -535,11 +535,11 @@ export function reportCommandShapeError(command, commandArgs, error, packageName
   } else if (command === 'next') {
     const body = { schema_version: 1, operation: command, status: 'error', error };
     if (commandArgs.includes('--json')) console.log(JSON.stringify(body));
-    else console.error(`gsdd next failed: ${error}`);
+    else console.error(`Workspine next failed: ${error}`);
   } else if (command === 'verify') {
     console.log(JSON.stringify({ error: 'invalid_arguments', message: error }));
   } else if (command === 'decisions') {
-    console.error('Usage: gsdd decisions query "<terms>" [--path <path>] | promote <id> --authority owner --approval-ref <non-sensitive-ref> | reject <id> [--reason <text>] | invalidate <id> --reason <text>');
+    console.error('Usage: workspine decisions query "<terms>" [--path <path>] | promote <id> --authority owner --approval-ref <non-sensitive-ref> | reject <id> [--reason <text>] | invalidate <id> --reason <text>');
     console.error(error);
   } else {
     console.error(error);

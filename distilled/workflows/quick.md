@@ -24,7 +24,7 @@ orientation before choosing a lane, not a required fourth goal.
 </anti_patterns>
 
 <prerequisites>
-`.work/` must exist. If this is a first run, use `npx -y workspine setup` (or `npx -y workspine setup -y` headlessly); `gsdd init` remains a compatibility alias. ROADMAP.md is NOT required -- quick tasks work during any project phase.
+`.work/` must exist. If this is a first run, use `npx -y workspine setup` (or `npx -y workspine setup -y` headlessly); `npx -y workspine init` remains available for lower-level scripted setup. ROADMAP.md is NOT required -- quick tasks work during any project phase.
 
 If `.work/` does not exist, stop and tell the user to run `npx -y workspine setup` first (or `npx -y workspine setup -y` headlessly).
 </prerequisites>

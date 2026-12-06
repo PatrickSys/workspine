@@ -15,13 +15,13 @@ import {
   writeDecisionRecord,
 } from './work-context.mjs';
 
-const REMEMBER_USAGE = 'Usage: gsdd remember "<text>" --type <decision|lesson|rule> --scope <repo|global> [--for <ref>] [--code path:line] [--why "<why>"]';
+const REMEMBER_USAGE = 'Usage: workspine remember "<text>" --type <decision|lesson|rule> --scope <repo|global> [--for <ref>] [--code path:line] [--why "<why>"]';
 const REMEMBER_REMOVED_FLAG = ['--by', 'user'].join('-');
-const REMEMBER_PROMOTION_GRAMMAR = 'gsdd decisions promote <id> --authority owner --approval-ref <non-sensitive-ref>';
+const REMEMBER_PROMOTION_GRAMMAR = 'workspine decisions promote <id> --authority owner --approval-ref <non-sensitive-ref>';
 const REMEMBER_REMOVED_MESSAGE = `${REMEMBER_REMOVED_FLAG} was removed; use ${REMEMBER_PROMOTION_GRAMMAR} to activate a candidate.`;
 const REMEMBER_CANDIDATE_REMOVED_MESSAGE = `${REMEMBER_REMOVED_FLAG} was removed; generated remember records agent-proposed candidates only and cannot approve or activate them; use the main CLI with ${REMEMBER_PROMOTION_GRAMMAR}.`;
-const DECISIONS_USAGE = 'Usage: gsdd decisions query "<terms>" [--path <path>] | promote <id> --authority owner --approval-ref <non-sensitive-ref> | reject <id> [--reason <text>] | invalidate <id> --reason <text>';
-const DECISIONS_QUERY_USAGE = 'Usage: gsdd decisions query "<terms>" [--path <path>]';
+const DECISIONS_USAGE = 'Usage: workspine decisions query "<terms>" [--path <path>] | promote <id> --authority owner --approval-ref <non-sensitive-ref> | reject <id> [--reason <text>] | invalidate <id> --reason <text>';
+const DECISIONS_QUERY_USAGE = 'Usage: workspine decisions query "<terms>" [--path <path>]';
 
 export function cmdRemember(...rawArgs) {
   return runRemember(rawArgs, REMEMBER_REMOVED_MESSAGE);
@@ -48,7 +48,7 @@ function runRemember(rawArgs, removedMessage) {
 function executeRememberCandidate(workspace, workDir, text, args) {
   const type = requireFlag(args, '--type', REMEMBER_USAGE);
   const scope = requireFlag(args, '--scope', REMEMBER_USAGE);
-  const why = parseFlagValue(args, '--why').value || 'Captured through gsdd remember; verify before activation.';
+  const why = parseFlagValue(args, '--why').value || 'Captured through the Workspine remember command; verify before activation.';
   const code = parseFlagValue(args, '--code').value;
   const forRef = parseFlagValue(args, '--for');
   const status = 'candidate';

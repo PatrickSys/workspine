@@ -1082,7 +1082,7 @@ describe('gsdd init and update', () => {
     ]);
     assert.notStrictEqual(result.status, 0, 'generated remember --by-user unexpectedly succeeded');
     const rememberByUserOutput = `${result.stdout}${result.stderr}`;
-    assert.match(rememberByUserOutput, /^--by-user was removed; generated remember records agent-proposed candidates only and cannot approve or activate them; use the main CLI with gsdd decisions promote <id> --authority owner --approval-ref <non-sensitive-ref>\.\n$/);
+    assert.match(rememberByUserOutput, /^--by-user was removed; generated remember records agent-proposed candidates only and cannot approve or activate them; use the main CLI with workspine decisions promote <id> --authority owner --approval-ref <non-sensitive-ref>\.\n$/);
     assert.deepStrictEqual(snapshotTree(tmpDir), rememberByUserBefore, 'generated remember --by-user must not write the workspace');
 
     const queryBefore = snapshotTree(tmpDir);
@@ -1136,7 +1136,7 @@ describe('gsdd init and update', () => {
       assert.deepStrictEqual(snapshotTree(tmpDir), before, `generated ${authority} query must not write the workspace`);
     }
 
-    const helperUsage = /Usage: gsdd decisions query "<terms>" \[--path <path>\]/;
+    const helperUsage = /Usage: workspine decisions query "<terms>" \[--path <path>\]/;
     const transitionCases = [
       ['promote', candidate.record.id, '--authority', 'owner', '--approval-ref', 'generated-refusal'],
       ['reject', candidate.record.id],

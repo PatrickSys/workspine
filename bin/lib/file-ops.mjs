@@ -63,7 +63,7 @@ function getMissingBehavior(args) {
 function cmdCopy(cwd, args) {
   const [sourceArg, destinationArg, ...flags] = args;
   if (!sourceArg || !destinationArg) {
-    fail('Usage: gsdd file-op copy <source> <destination> [--missing <error|ok>]');
+    fail('Usage: node .work/bin/gsdd.mjs file-op copy <source> <destination> [--missing <error|ok>]');
   }
 
   const missingBehavior = getMissingBehavior(flags);
@@ -97,7 +97,7 @@ function cmdCopy(cwd, args) {
 function cmdDelete(cwd, args) {
   const [targetArg, ...flags] = args;
   if (!targetArg) {
-    fail('Usage: gsdd file-op delete <target> [--missing <error|ok>]');
+    fail('Usage: node .work/bin/gsdd.mjs file-op delete <target> [--missing <error|ok>]');
   }
 
   const missingBehavior = getMissingBehavior(flags);
@@ -124,7 +124,7 @@ function cmdDelete(cwd, args) {
 function cmdRegexSub(cwd, args) {
   const [targetArg, pattern, replacement, ...flags] = args;
   if (!targetArg || pattern === undefined || replacement === undefined) {
-    fail('Usage: gsdd file-op regex-sub <target> <pattern> <replacement> [--flags <flags>] [--missing <error|ok>]');
+    fail('Usage: node .work/bin/gsdd.mjs file-op regex-sub <target> <pattern> <replacement> [--flags <flags>] [--missing <error|ok>]');
   }
 
   const regexFlags = parseFlagValue(flags, '--flags');
@@ -197,7 +197,7 @@ export function cmdFileOp(...args) {
         cmdRegexSub(workspaceRoot, rest);
         return;
       default:
-        fail('Usage: gsdd file-op <copy|delete|regex-sub> ...');
+        fail('Usage: node .work/bin/gsdd.mjs file-op <copy|delete|regex-sub> ...');
     }
   } catch (error) {
     if (error instanceof FileOpError) {

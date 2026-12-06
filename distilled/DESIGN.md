@@ -722,7 +722,7 @@ NOT injected into:
 - `npx -y workspine models clear --runtime <claude|opencode|codex> --agent plan-checker`
 
 **Trade-off: static files become stale after a profile change.** If the user changes `modelProfile`
-or runtime override config directly, generated checker files are not updated until `npx -y workspine update` (or global `gsdd update`)
+or runtime override config directly, generated checker files are not updated until `npx -y workspine update` (or global `workspine update`)
 is run. This is consistent with D9 (adapter generation over conversion): adapter files are generated
 on demand.
 
@@ -947,7 +947,7 @@ Implementation lives under `bin/lib/`:
 
 **GSD:** `health.md` (157 lines) — calls `gsd-tools.cjs validate health [--repair]`, parses JSON with error codes E001-E005/W001-W007, supports `--repair` flag for createConfig/resetConfig/regenerateState repair actions.
 
-**GSDD:** `npx -y workspine health` CLI command (`bin/lib/health.mjs` + `bin/lib/health-truth.mjs`; global `gsdd health` is equivalent). Factory function `createCmdHealth(ctx)` returning an async command. No `--repair` flag — fixes are documented as actionable instructions, not automated mutations. Missing config can bootstrap through `npx -y workspine init`; manifest-owned generated drift uses plain `npx -y workspine update`; invalid existing config or missing ownership records require manual repair rather than circular init/update advice.
+**GSDD:** `npx -y workspine health` CLI command (`bin/lib/health.mjs` + `bin/lib/health-truth.mjs`; global `workspine health` is equivalent). Factory function `createCmdHealth(ctx)` returning an async command. No `--repair` flag — fixes are documented as actionable instructions, not automated mutations. Missing config can bootstrap through `npx -y workspine init`; manifest-owned generated drift uses plain `npx -y workspine update`; invalid existing config or missing ownership records require manual repair rather than circular init/update advice.
 
 **Check categories:**
 
@@ -2263,7 +2263,7 @@ Sub-gap (b) was closed by D28's `<persistence>` mandate and guarded by G30. Sub-
 ---
 
 ## D51 - Deterministic Runtime Surface Freshness
-**Decision (2026-04-17, revised 2026-04-22, revised 2026-04-24):** Installed generated runtime-facing surfaces are trustworthy only through deterministic rendering from the authored workflow and delegate sources. When `.agents/`, `.claude/`, `.opencode/`, or `.codex/` exist locally, `npx -y workspine health` must compare those generated files against current render output and route any drift back through `npx -y workspine update`. Bare `gsdd health/update` remains valid only for global installs.
+**Decision (2026-04-17, revised 2026-04-22, revised 2026-04-24):** Installed generated runtime-facing surfaces are trustworthy only through deterministic rendering from the authored workflow and delegate sources. When `.agents/`, `.claude/`, `.opencode/`, or `.codex/` exist locally, `npx -y workspine health` must compare those generated files against current render output and route any drift back through `npx -y workspine update`. Globally installed users run `workspine health/update`; workflow-internal commands use `node .work/bin/gsdd.mjs ...`.
 
 **Current disposition (2026-08-12):** `.work/bin/gsdd.mjs` is the sole active lifecycle and helper root. A retained `.planning/` directory is an explicit migration or diagnostic input only: normal lifecycle commands neither select it nor write to it, and a dual-root workspace blocks mutation instead of falling back to legacy state.
 
@@ -2516,6 +2516,14 @@ Sub-gap (b) was closed by D28's `<persistence>` mandate and guarded by G30. Sub-
 - `CHANGE.md` and `HANDOFF.md` no longer compete implicitly for authority; future edits must preserve the one-anchor split.
 - `progress` can report the active brownfield state without widening into a mutating workflow.
 - `resume` can restore brownfield continuity honestly while still stopping short of the broader routing and promotion work reserved for Phases 42-43.
+
+### D55 branch agreement amendment - 2026-10-03
+
+For active brownfield resume and execution, an unequivocal branch declared by `CHANGE.md` must agree with the resolved selected workspace's live Git branch. Existing lifecycle preflight reuses its computed control map; direct execute transitions apply the same comparison in the final mutation guard before a write or replay, with one map scan per command. Both compare that workspace's own worktree record, never a main/sibling fallback. A proven disagreement, or detached HEAD with a declared branch, blocks eligibility; owner acknowledgement does not override this branch agreement. This supersedes D55's acknowledgement path for declared-branch mismatch only.
+
+Recovery uses the intended checkout/worktree or the existing formal review path when the operational contract must change. An executed, approved CHANGE is not silently rewritten or reapproved to remove the mismatch. Checkpoint and handoff claims do not change the comparison or existing exact-plan/current-byte owner approval.
+
+Missing/freeform declarations, unavailable Git and unresolved selected-workspace facts remain explicitly unverified rather than guessed mismatches or a universal Git requirement. Ordinary dirty-state warnings, read-only progress, phase workflows, closed history, and genuine acknowledgement of other material context mismatches retain their existing behavior. Branch syntax is validated by Git after bounded Markdown/display decoration removal; no new ref parser, acknowledgement store, or bypass flag is introduced.
 
 ## D56 - Executable Brownfield Routing And Widen-Only Escalation
 

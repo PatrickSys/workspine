@@ -29,7 +29,7 @@ verified, record one parser-compatible markdown section per checked flow.
 - Stale after: route markup, interaction behavior, data fixture, or viewport assumptions change.
 ```
 
-Direct `gsdd verify <phase>` checks the declaration shape, required fields,
+Direct `node .work/bin/gsdd.mjs verify <phase>` checks the declaration shape, required fields,
 repo-local linked records, explicit passing result, and exact `Plan:` reference.
 Supported Browser Proof observation evidence kinds are `runtime` for live
 browser observation and `test` for repeatable browser-regression commands.
