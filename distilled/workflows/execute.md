@@ -27,10 +27,8 @@ All `node .work/bin/gsdd.mjs ...` helper commands below assume the current worki
 Before implementing or mutating any lifecycle artifact, run the matching preflight: phase authority uses `node .work/bin/gsdd.mjs lifecycle-preflight execute {phase_num} --expects-mutation phase-status`; active brownfield authority uses `node .work/bin/gsdd.mjs lifecycle-preflight execute brownfield-change --expects-mutation phase-status` without `--plan` to select its owned-write lane, not to authorize phase-status updates.
 On `ambiguous_phase_selector`, rerun preflight with the emitted positional `phases/{phase_dir}` selector; keep the selected PLAN filesystem identity as `.work/phases/{phase_dir}/{plan_id}-PLAN.md` for reading and the lifecycle-transition commands below.
 If the preflight result is `blocked`, STOP and surface the blocker instead of inferring eligibility from workflow-local prose.
-Treat the preflight as an authorization seam over shared repo truth only:
-- it may authorize or reject execution
-- it does not mutate `.work/ROADMAP.md` by itself
-- owned writes remain execution artifacts; phase ROADMAP mutation stays explicit in `<state_updates>` via `node .work/bin/gsdd.mjs phase-status`
+Preflight authorizes or rejects execution using shared repository state. It leaves `.work/ROADMAP.md` untouched.
+Owned writes remain execution artifacts. Phase ROADMAP updates happen explicitly in `<state_updates>` via `node .work/bin/gsdd.mjs phase-status`.
 </lifecycle_preflight>
 <brownfield_change_execute>
 Read the tasks under `## Implementation Plan` in CHANGE.md; HANDOFF.md stays context-only. Skip phase discovery, phase SUMMARY output, and ROADMAP phase-status updates. While execution is incomplete, preserve approved CHANGE.md bytes and capture task progress in the pause checkpoint. At implementation completion, update CHANGE.md and record closeout proof in VERIFICATION.md. Run `node .work/bin/gsdd.mjs lifecycle-preflight execute brownfield-change --expects-mutation phase-status`. Use this branch's commands in place of the phase commands below:
