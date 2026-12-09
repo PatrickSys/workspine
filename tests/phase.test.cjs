@@ -270,6 +270,38 @@ describe('Phase 18 deterministic CLI mechanics', () => {
     assert.match(result.output, /does not exist/i);
   });
 
+  test('scaffold phase writes one plan directory under phases for valid phase numbers', async () => {
+    for (const [phase, name, expected] of [
+      ['3', 'Auth Flow', '.work/phases/03-auth-flow/03-PLAN.md'],
+      ['9a', 'Truth Reconciliation', '.work/phases/9a-truth-reconciliation/9a-PLAN.md'],
+      ['4.1', undefined, '.work/phases/4.1-phase/4.1-PLAN.md'],
+    ]) {
+      const args = ['scaffold', 'phase', phase, ...(name ? [name] : []), '--no-update-notice'];
+      const result = await runCliAsMain(tmpDir, args);
+      assert.strictEqual(result.exitCode, 0, result.output);
+      const output = JSON.parse(result.stdout);
+      assert.strictEqual(output.created, true);
+      assert.ok(output.path.endsWith(expected), `${output.path} should end with ${expected}`);
+      assert.ok(fs.existsSync(path.join(tmpDir, ...expected.split('/'))));
+    }
+  });
+
+  test('scaffold phase refuses phase numbers and names that would leave the phases directory', async () => {
+    const before = snapshotTree(tmpDir);
+    for (const [args, message] of [
+      [['scaffold', 'phase', '../escape'], /Invalid phase number: \.\.\/escape/],
+      [['scaffold', 'phase', 'abc'], /Invalid phase number: abc/],
+      [['scaffold', 'phase', '2', 'a/../../escape'], /Invalid phase name/],
+      [['scaffold', 'phase', '2', 'a\\..\\..\\escape'], /Invalid phase name/],
+      [['scaffold', 'phase', '2', 'a:b'], /Invalid phase name/],
+    ]) {
+      const result = await runCliAsMain(tmpDir, [...args, '--no-update-notice']);
+      assert.strictEqual(result.exitCode, 1, `${args.join(' ')}: ${result.output}`);
+      assert.match(result.output, message);
+      assert.deepStrictEqual(snapshotTree(tmpDir), before, `${args.join(' ')} must not write files`);
+    }
+  });
+
   test('file-op remains an explicit repair primitive across a legacy root', async () => {
     const legacyDir = path.join(tmpDir, '.planning');
     fs.mkdirSync(legacyDir);
