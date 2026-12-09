@@ -540,12 +540,14 @@ function deprecatedRigorNoOps(config) {
 }
 
 function rigorPolicy(requestedLevel, effectiveLevel) {
+  // Key the path by the canonical level so a legacy name (quick/balanced/thorough) reports the
+  // path of the level it maps to, matching its effective_level.
   const path = {
     low: 'autopilot',
     medium: 'research-plan-check',
     high: 'discussion-plan-check-verifier',
     max: 'frontier-alignment-preview-verification',
-  }[requestedLevel] ?? 'research-plan-check';
+  }[RIGOR_ALIASES[requestedLevel] ?? requestedLevel] ?? 'research-plan-check';
   return {
     requested_level: requestedLevel,
     effective_level: effectiveLevel,

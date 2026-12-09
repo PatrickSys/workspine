@@ -84,6 +84,32 @@ describe('final rigor dial output contract', () => {
     assert.deepStrictEqual(payload.effective_levels, { plan: 'medium', execute: 'high', verify: 'medium' });
   });
 
+  test('legacy rigor names in a stored config report the path of the level they map to', async () => {
+    const cwd = createTempProject();
+    projects.push(cwd);
+    const init = await runCliAsMain(cwd, ['init', '--auto', '--tools', 'agents']);
+    assert.strictEqual(init.exitCode, 0, init.output);
+    const fs = require('fs');
+    const configPath = path.join(cwd, '.work', 'config.json');
+    const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+    config.rigorProfile = 'thorough';
+    config.rigorOverrides = { plan: 'quick', verify: 'balanced' };
+    fs.writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`);
+
+    const result = await runCliAsMain(cwd, ['rigor', 'show']);
+    assert.strictEqual(result.exitCode, 0, result.output);
+    const payload = JSON.parse(result.stdout);
+
+    assert.strictEqual(payload.steps.execute.requested_level, 'thorough');
+    assert.strictEqual(payload.steps.execute.effective_level, 'high');
+    assert.strictEqual(payload.steps.execute.policy.path, 'discussion-plan-check-verifier');
+    assert.strictEqual(payload.steps.plan.effective_level, 'low');
+    assert.strictEqual(payload.steps.plan.policy.path, 'autopilot');
+    assert.strictEqual(payload.steps.verify.effective_level, 'medium');
+    assert.strictEqual(payload.steps.verify.policy.path, 'research-plan-check');
+    assert.strictEqual(payload.policy.path, 'discussion-plan-check-verifier');
+  });
+
   test('Agent discretion remains an explicit exemption in the production contract', async () => {
     const payload = await show('max');
     assert.ok(payload.policy.receipt_fields.includes('agent_discretion_exemptions'));
