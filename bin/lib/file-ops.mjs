@@ -50,6 +50,16 @@ function ensureParentPathInsideWorkspace(workspaceRoot, candidate, label) {
     current = parent;
   }
   ensureExistingFilePathInsideWorkspace(workspaceRoot, current, label);
+  if (!statSync(current).isDirectory()) {
+    fail(`${label} parent is not a directory: ${current}`);
+  }
+}
+
+// Same identity test Node's cpSync uses to refuse a self-copy; a zero ino or dev means unknown.
+function isSameFile(left, right) {
+  const a = statSync(left, { bigint: true });
+  const b = statSync(right, { bigint: true });
+  return a.ino !== 0n && a.dev !== 0n && a.dev === b.dev && a.ino === b.ino;
 }
 
 function getMissingBehavior(args) {
@@ -86,6 +96,12 @@ function cmdCopy(cwd, args) {
   ensureExistingFilePathInsideWorkspace(workspaceRoot, source, 'Source path');
   if (existsSync(destination)) {
     ensureExistingFilePathInsideWorkspace(workspaceRoot, destination, 'Destination path');
+    if (statSync(destination).isDirectory()) {
+      fail(`Destination is a directory; name the destination file: ${destinationArg}`);
+    }
+    if (isSameFile(source, destination)) {
+      fail(`Source and destination are the same file: ${sourceArg}`);
+    }
   }
   ensureParentPathInsideWorkspace(workspaceRoot, destination, 'Destination path');
 
