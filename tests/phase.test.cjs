@@ -214,6 +214,23 @@ describe('Phase 18 deterministic CLI mechanics', () => {
     assert.strictEqual(fs.readFileSync(backup, 'utf-8'), '# checkpoint\n');
   });
 
+  test('file-op copy refuses directory, self and file-parent destinations with a clean error', async () => {
+    fs.writeFileSync(path.join(tmpDir, '.work', '.continue-here.md'), '# checkpoint\n');
+    fs.mkdirSync(path.join(tmpDir, '.work', '.continue-here.bak'));
+    const before = snapshotTree(tmpDir);
+    for (const [destination, message] of [
+      ['.work/.continue-here.bak', /Destination is a directory; name the destination file: \.work\/\.continue-here\.bak/],
+      ['.work/.continue-here.md', /Source and destination are the same file: \.work\/\.continue-here\.md/],
+      ['.work/.continue-here.md/copy.md', /Destination path parent is not a directory/],
+    ]) {
+      const result = await runCliAsMain(tmpDir, ['file-op', 'copy', '.work/.continue-here.md', destination]);
+      assert.strictEqual(result.exitCode, 1, `${destination}: ${result.output}`);
+      assert.match(result.output, message);
+      assert.doesNotMatch(result.output, /\n\s+at /, 'no stack trace');
+      assert.deepStrictEqual(snapshotTree(tmpDir), before, `${destination} must not write files`);
+    }
+  });
+
   test('file-op delete supports cleanup no-op semantics for missing files', async () => {
     const result = await runCliAsMain(tmpDir, ['file-op', 'delete', '.work/.continue-here.bak', '--missing', 'ok']);
     assert.strictEqual(result.exitCode, 0, result.output);
