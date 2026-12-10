@@ -7,8 +7,10 @@ const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { pathToFileURL } = require('node:url');
 const {
+  advanceUpstream,
   cleanup,
   createTempProject,
+  initTrackedWorkspace,
   readJson,
   runCliAsMain,
   setNonInteractiveStdin,
@@ -141,6 +143,63 @@ function makeHangingResponse({ cancel = false } = {}) {
   };
   return { response, get cancelCalls() { return cancelCalls; } };
 }
+
+test('stale refusal runs before update awareness fetches or writes its cache', async (t) => {
+  const root = createTempProject();
+  t.after(() => cleanup(root));
+  const work = await initTrackedWorkspace(root);
+  advanceUpstream(root, 'other.txt');
+  fs.appendFileSync(path.join(work, 'ROADMAP.md'), '\nLocal edit\n');
+
+  const cachePath = path.join(root, CACHE_RELATIVE);
+  const localDir = path.dirname(cachePath);
+  const hadLocalDir = fs.existsSync(localDir);
+  assert.ok(!fs.existsSync(cachePath));
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  let fetchCalls = 0;
+  const fetchImpl = async (url) => {
+    fetchCalls += 1;
+    assert.equal(url, ENDPOINT);
+    return fakeResponse('{"version":"0.35.3"}');
+  };
+  globalThis.fetch = fetchImpl;
+
+  await withEnv({ WORKSPINE_UPDATE_AWARENESS: undefined, GSDD_UPDATE_AWARENESS: undefined }, async () => {
+    const observations = {};
+    for (const args of [
+      ['scaffold', 'phase', '1', 'first'],
+      ['phase-status', '1', 'in_progress'],
+      ['remember', 'x', '--type', 'decision', '--scope', 'repo'],
+    ]) {
+      const result = await runCliAsMain(root, args);
+      observations[args[0]] = [result.exitCode, result.output.includes('canonical_dirty_behind_upstream')];
+    }
+    const cliCacheExists = fs.existsSync(cachePath);
+    if (cliCacheExists) fs.unlinkSync(cachePath);
+
+    const { maybeShowUpdateNotice } = await loadUpdateAwareness();
+    const args = ['1', 'in_progress'];
+    const notice = await maybeShowUpdateNotice({ cwd: root, command: 'phase-status', args, packageVersion: PACKAGE_VERSION, fetchImpl });
+    assert.deepEqual({
+      fetchCalls,
+      cliCacheExists,
+      cacheExists: fs.existsSync(cachePath),
+      localDirExists: fs.existsSync(localDir),
+      checked: notice.checked,
+      forwarded: notice.args,
+      observations,
+    }, {
+      fetchCalls: 0,
+      cliCacheExists: false,
+      cacheExists: false,
+      localDirExists: hadLocalDir,
+      checked: false,
+      forwarded: args,
+      observations: { scaffold: [1, true], 'phase-status': [1, true], remember: [1, true] },
+    });
+  });
+});
 
 describe('bounded update awareness', () => {
   let tmpDir;
