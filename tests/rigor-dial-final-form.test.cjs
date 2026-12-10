@@ -108,6 +108,37 @@ describe('final rigor dial output contract', () => {
     assert.strictEqual(payload.steps.verify.effective_level, 'medium');
     assert.strictEqual(payload.steps.verify.policy.path, 'research-plan-check');
     assert.strictEqual(payload.policy.path, 'discussion-plan-check-verifier');
+    // The top-level summary describes the project level only; a plan override
+    // changes the plan step, not what the project as a whole runs at.
+    assert.strictEqual(payload.requested_level, 'thorough');
+    assert.strictEqual(payload.effective_level, 'high');
+    assert.strictEqual(payload.policy.requested_level, 'thorough');
+    assert.strictEqual(payload.policy.effective_level, 'high');
+    assert.deepStrictEqual(payload.effective_levels, { plan: 'low', execute: 'high', verify: 'medium' });
+  });
+
+  test('top-level summary stays on the project level when only plan is overridden', async () => {
+    const cwd = createTempProject();
+    projects.push(cwd);
+    const init = await runCliAsMain(cwd, ['init', '--auto', '--tools', 'agents']);
+    assert.strictEqual(init.exitCode, 0, init.output);
+    const setBase = await runCliAsMain(cwd, ['rigor', 'medium']);
+    assert.strictEqual(setBase.exitCode, 0, setBase.output);
+    const set = await runCliAsMain(cwd, ['rigor', 'plan', 'max']);
+    assert.strictEqual(set.exitCode, 0, set.output);
+    const result = await runCliAsMain(cwd, ['rigor', 'show']);
+    assert.strictEqual(result.exitCode, 0, result.output);
+    const payload = JSON.parse(result.stdout);
+
+    assert.strictEqual(payload.requested_level, 'medium');
+    assert.strictEqual(payload.effective_level, 'medium');
+    assert.strictEqual(payload.policy.requested_level, 'medium');
+    assert.strictEqual(payload.policy.effective_level, 'medium');
+    assert.strictEqual(payload.policy.path, 'research-plan-check');
+    assert.strictEqual(payload.policy.max, null);
+    assert.strictEqual(payload.steps.plan.requested_level, 'max');
+    assert.strictEqual(payload.steps.plan.effective_level, 'high');
+    assert.strictEqual(payload.steps.plan.policy.path, 'frontier-alignment-preview-verification');
   });
 
   test('Agent discretion remains an explicit exemption in the production contract', async () => {
