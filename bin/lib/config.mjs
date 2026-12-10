@@ -188,7 +188,7 @@ export function writeProjectConfig(config, cwd = process.cwd()) {
 
 function writeConfigCommand(config, cwd) {
   try {
-    assertFreshCheckoutForWrite({ workspaceRoot: cwd, planningDir: resolveStateDir(cwd).dir });
+    assertFreshCheckoutForWrite({ workspaceRoot: cwd });
   } catch (error) {
     console.error(`ERROR: ${error.message}`);
     process.exitCode = 1;

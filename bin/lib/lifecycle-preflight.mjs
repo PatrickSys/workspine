@@ -1229,7 +1229,7 @@ function validateTransitionArtifact({ planningDir, target, planArg, artifactArg,
   preWriteGuard = () => {
     const result = artifactGuard?.();
     try {
-      assertFreshCheckoutForWrite({ workspaceRoot, planningDir, controlMapReport });
+      assertFreshCheckoutForWrite({ workspaceRoot, controlMapReport });
     } catch (error) {
       if (!error.risk) throw error;
       const { artifacts } = controlMapNotice(error.risk, stateLabel);

@@ -171,6 +171,22 @@ function hasGitMarker(root, lstat, readFile) {
   return isPlausibleGitDir(targetPath, readFile);
 }
 
+export function mayHaveGitMetadata(root) {
+  if (process.env.GIT_DIR || process.env.GIT_WORK_TREE) return true;
+  for (let current = resolve(root); ; current = dirname(current)) {
+    try {
+      const markerPath = join(current, '.git');
+      const marker = lstatIfPresent(markerPath);
+      // Let Git interpret gitfiles, links, and any directory with a HEAD.
+      if (marker && (!marker.isDirectory() || lstatIfPresent(join(markerPath, 'HEAD')))) return true;
+      if (lstatIfPresent(join(current, 'HEAD'))) return true;
+    } catch {
+      return true;
+    }
+    if (dirname(current) === current) return false;
+  }
+}
+
 function isWorkspaceRoot(root, lstat = lstatSync, readFile = readFileSync) {
   try {
     return hasPlanningMarker(root, lstat) || hasGitMarker(root, lstat, readFile);

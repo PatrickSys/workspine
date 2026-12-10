@@ -1132,7 +1132,7 @@ export function cmdPhaseStatus(...args) {
   }
 
   try {
-    assertFreshCheckoutForWrite({ workspaceRoot, planningDir });
+    assertFreshCheckoutForWrite({ workspaceRoot });
     const lifecycle = evaluateLifecycleState({ planningDir });
     const workDir = getWorkPaths(workspaceRoot).workDir;
     const nativeMilestoneDir = resolveActiveMilestoneDir(workDir);
@@ -1550,7 +1550,7 @@ export function cmdScaffold(...args) {
     process.exitCode = 1; return;
   }
   try {
-    assertFreshCheckoutForWrite({ workspaceRoot, planningDir });
+    assertFreshCheckoutForWrite({ workspaceRoot });
   } catch (error) {
     console.error(error.message);
     process.exitCode = 1;
