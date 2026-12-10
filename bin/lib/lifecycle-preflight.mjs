@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'fs';
 import { isAbsolute, join, relative, resolve } from 'path';
 import { output } from './cli-utils.mjs';
-import { buildControlMap, findStaleCheckoutRisk, resolveGitBranchDeclaration } from './control-map.mjs';
+import { assertFreshCheckoutForWrite, buildControlMap, resolveGitBranchDeclaration } from './control-map.mjs';
 import {
   collectNativePhaseArtifacts,
   evaluateLifecycleState,
@@ -1228,10 +1228,12 @@ function validateTransitionArtifact({ planningDir, target, planArg, artifactArg,
   const artifactGuard = preWriteGuard;
   preWriteGuard = () => {
     const result = artifactGuard?.();
-    const staleRisk = findStaleCheckoutRisk({ workspaceRoot, planningDir, controlMapReport });
-    if (staleRisk) {
-      const { artifacts } = controlMapNotice(staleRisk, stateLabel);
-      throw transitionErrorForCli(staleRisk.code, staleRisk.message, artifacts);
+    try {
+      assertFreshCheckoutForWrite({ workspaceRoot, controlMapReport });
+    } catch (error) {
+      if (!error.risk) throw error;
+      const { artifacts } = controlMapNotice(error.risk, stateLabel);
+      throw transitionErrorForCli(error.code, error.risk.message, artifacts);
     }
     return result;
   };

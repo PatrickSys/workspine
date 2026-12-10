@@ -6,7 +6,7 @@ import { spawnSync } from 'child_process';
 import { output, parseFlagValue } from './cli-utils.mjs';
 import { evaluateLifecycleState } from './lifecycle-state.mjs';
 import { resolveStateDir } from './state-dir.mjs';
-import { resolveWorkspaceContext } from './workspace-root.mjs';
+import { mayHaveGitMetadata, resolveWorkspaceContext } from './workspace-root.mjs';
 
 const MAX_DIRTY_BUCKET_ENTRIES = 200;
 
@@ -192,9 +192,12 @@ function capBucket(entries) {
   return entries.length > MAX_DIRTY_BUCKET_ENTRIES ? entries.slice(0, MAX_DIRTY_BUCKET_ENTRIES) : entries;
 }
 
+function upstreamRefGone(branchLine) {
+  return branchLine?.endsWith(' [gone]') ?? false;
+}
+
 function parseAheadBehind(branchLine) {
-  if (!branchLine) return { ahead: null, behind: null };
-  if (!branchLine.includes('...')) return { ahead: null, behind: null };
+  if (upstreamRefGone(branchLine) || !branchLine?.includes('...')) return { ahead: null, behind: null };
   const ahead = branchLine.match(/ahead (\d+)/)?.[1];
   const behind = branchLine.match(/behind (\d+)/)?.[1];
   return {
@@ -345,6 +348,7 @@ function readGitWorktree(pathValue, workspaceRoot, { includeIgnoredPaths = false
       ignored_count_error: ignoredCountResult && !ignoredCountResult.ok ? ignoredCountResult.error : null,
     },
     ahead_behind: parseAheadBehind(buckets.branch_line),
+    upstream_gone: upstreamRefGone(buckets.branch_line),
     status_error: status.ok ? null : [status.stderr, status.stdout].filter(Boolean).join('\n') || 'git status failed',
   };
 }
@@ -639,6 +643,19 @@ function addBranchStateRisks(risks, worktree, { canonical = false } = {}) {
   }
 }
 
+function buildStaleCheckoutRisk(branch, { ahead, behind }, trackedCount) {
+  if (trackedCount === 0 || !(behind > 0)) return null;
+  return {
+    code: 'canonical_dirty_behind_upstream',
+    severity: 'block',
+    branch,
+    ahead,
+    behind,
+    message: `Canonical worktree has tracked changes while behind upstream by ${behind} commit(s).`,
+    fix_hint: 'Commit/stash the canonical changes or sync the branch; do not mutate a dirty checkout that is behind upstream.',
+  };
+}
+
 function buildRisks({ canonical, worktrees, annotations, rawAnnotations, runtimeDirs, workflowState, gitErrors, helperCommand }) {
   const risks = [];
   const writeEntries = annotationWriteEntries(worktrees, rawAnnotations || { worktrees: [] });
@@ -656,8 +673,6 @@ function buildRisks({ canonical, worktrees, annotations, rawAnnotations, runtime
       }
       case 'canonical_dirty':
         return 'Commit, stash, or checkpoint the canonical changes before planning, cleanup, merge, or broad execution.';
-      case 'canonical_dirty_behind_upstream':
-        return 'Commit/stash the canonical changes or sync the branch; do not mutate a dirty checkout that is behind upstream.';
       case 'canonical_upstream_unverified':
         return 'Use a branch with a configured upstream and run git fetch to refresh the local remote-tracking ref.';
       case 'canonical_branch_behind_upstream':
@@ -703,24 +718,18 @@ function buildRisks({ canonical, worktrees, annotations, rawAnnotations, runtime
     risk.fix_hint = fixHintForRisk(risk);
     risks.push(risk);
   }
-  if (canonical.dirty.counts.tracked > 0 && (canonical.ahead_behind?.behind || 0) > 0) {
-    const risk = {
-      code: 'canonical_dirty_behind_upstream',
-      severity: 'block',
-      branch: canonical.branch,
-      ahead: canonical.ahead_behind?.ahead,
-      behind: canonical.ahead_behind?.behind,
-      message: `Canonical worktree has tracked changes while behind upstream by ${canonical.ahead_behind.behind} commit(s).`,
-    };
-    risk.fix_hint = fixHintForRisk(risk);
-    risks.push(risk);
+  const staleCheckout = buildStaleCheckoutRisk(canonical.branch, canonical.ahead_behind, canonical.dirty.counts.tracked);
+  if (staleCheckout) {
+    risks.push(staleCheckout);
   } else if (canonical.git_valid && canonical.dirty.counts.tracked > 0) {
     const reason = canonical.branch === 'HEAD' ? 'detached_head'
-      : canonical.ahead_behind.behind === null ? 'no_upstream'
-        : 'last_fetch_only';
+      : canonical.upstream_gone ? 'upstream_gone'
+        : canonical.ahead_behind.behind === null ? 'no_upstream'
+          : 'last_fetch_only';
     const messages = {
       detached_head: 'The stale-checkout block could not be evaluated because the canonical worktree has a detached HEAD.',
       no_upstream: 'The stale-checkout block could not be evaluated because the canonical branch has no upstream.',
+      upstream_gone: 'The stale-checkout block could not be evaluated because the configured upstream ref is missing.',
       last_fetch_only: 'The stale-checkout block compares against the local remote-tracking ref as of the last fetch. Workspine does not fetch.',
     };
     risks.push({
@@ -729,6 +738,7 @@ function buildRisks({ canonical, worktrees, annotations, rawAnnotations, runtime
       severity: reason === 'last_fetch_only' ? 'info' : 'warn',
       branch: canonical.branch,
       message: messages[reason],
+      ...(reason === 'upstream_gone' ? { fix_hint: 'Run git fetch --prune or set a valid upstream for the branch.' } : {}),
     });
   }
   if (canonical.dirty.counts.ignored > 0) {
@@ -898,7 +908,25 @@ export function buildControlMap({
   };
 }
 
-export function findStaleCheckoutRisk({ workspaceRoot, planningDir, controlMapReport = null }) {
-  const map = controlMapReport || buildControlMap({ workspaceRoot, planningDir });
-  return map.risks.find((risk) => risk.code === 'canonical_dirty_behind_upstream') || null;
+export function findStaleCheckoutRisk({ workspaceRoot = process.cwd(), controlMapReport = null }) {
+  if (controlMapReport) {
+    return controlMapReport.risks.find((risk) => risk.code === 'canonical_dirty_behind_upstream') || null;
+  }
+  // The write gate only needs tracked edits and divergence in this checkout.
+  if (!mayHaveGitMetadata(workspaceRoot)) return null;
+  const status = runGit(workspaceRoot, ['--no-optional-locks', 'status', '--porcelain', '--branch', '--ahead-behind', '--untracked-files=no']);
+  if (!status.ok) return null;
+  const { branch_line: branchLine, tracked } = parseStatusBuckets(status.stdout);
+  const branch = branchLine?.split('...')[0] ?? null;
+  return buildStaleCheckoutRisk(branch, parseAheadBehind(branchLine), tracked.length);
+}
+
+export function assertFreshCheckoutForWrite(context) {
+  const risk = findStaleCheckoutRisk(context);
+  if (risk) {
+    const error = new Error(`${risk.code}: ${risk.message} ${risk.fix_hint}`);
+    error.code = risk.code;
+    error.risk = risk;
+    throw error;
+  }
 }

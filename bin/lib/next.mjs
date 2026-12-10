@@ -1,7 +1,7 @@
 import { join, relative, resolve } from 'path';
 import { existsSync } from 'fs';
 import { output, parseFlagValue } from './cli-utils.mjs';
-import { buildControlMap } from './control-map.mjs';
+import { assertFreshCheckoutForWrite, buildControlMap } from './control-map.mjs';
 import { resolveStateDir, stateAuthorityGate } from './state-dir.mjs';
 import { resolveWorkspaceContext } from './workspace-root.mjs';
 import { workflowId } from './workflows.mjs';
@@ -1377,6 +1377,7 @@ export function createCmdNext(ctx) {
 
       if (args[0] === 'graph' && args[1] === 'rebuild') {
         if (!existsSync(workPaths.workDir)) throw new Error('No `.work/` directory found. Run `npx -y workspine init` first.');
+        assertFreshCheckoutForWrite(workspace);
         const index = rebuildGraphIndex(workPaths.workDir, { write: true });
         const response = {
           schema_version: 1,
@@ -1391,17 +1392,17 @@ export function createCmdNext(ctx) {
       }
 
       if (args[0] === 'question') {
-        handleQuestion(effectiveCtx, args.slice(1), jsonMode);
+        handleQuestion(workspace, args.slice(1), jsonMode);
         return;
       }
 
       if (args[0] === 'decision') {
-        handleDecision(effectiveCtx, args.slice(1), jsonMode);
+        handleDecision(workspace, args.slice(1), jsonMode);
         return;
       }
 
       if (args[0] === 'dogfood') {
-        handleDogfood(effectiveCtx, args.slice(1), jsonMode);
+        handleDogfood(workspace, args.slice(1), jsonMode);
         return;
       }
 
@@ -1429,8 +1430,9 @@ export function createCmdNext(ctx) {
   };
 }
 
-function handleQuestion(ctx, args, jsonMode) {
-  if (!existsSync(getWorkPaths(ctx.cwd).workDir)) throw new Error('No `.work/` directory found. Run `npx -y workspine init` first.');
+function handleQuestion(workspace, args, jsonMode) {
+  const { workDir } = getWorkPaths(workspace.workspaceRoot);
+  if (!existsSync(workDir)) throw new Error('No `.work/` directory found. Run `npx -y workspine init` first.');
   if (args[0] === 'add') {
     const id = requireFlag(args, '--id');
     const question = requireFlag(args, '--prompt');
@@ -1438,7 +1440,8 @@ function handleQuestion(ctx, args, jsonMode) {
     const gate = parseFlagValue(args, '--gate').value || 'product';
     const blocking = boolFlagValue(parseFlagValue(args, '--blocking').value, true);
     const replace = args.includes('--replace');
-    const result = addOpenQuestion(getWorkPaths(ctx.cwd).workDir, {
+    assertFreshCheckoutForWrite(workspace);
+    const result = addOpenQuestion(workDir, {
       id,
       question,
       default: defaultValue,
@@ -1460,7 +1463,8 @@ function handleQuestion(ctx, args, jsonMode) {
   if (args[0] === 'answer') {
     const id = requireFlag(args, '--id');
     const answer = requireFlag(args, '--answer');
-    const result = answerQuestion(getWorkPaths(ctx.cwd).workDir, id, answer);
+    assertFreshCheckoutForWrite(workspace);
+    const result = answerQuestion(workDir, id, answer);
     const response = {
       schema_version: 1,
       operation: 'next question answer',
@@ -1477,8 +1481,9 @@ function handleQuestion(ctx, args, jsonMode) {
   throw new Error(NEXT_USAGE);
 }
 
-function handleDecision(ctx, args, jsonMode) {
-  if (!existsSync(getWorkPaths(ctx.cwd).workDir)) throw new Error('No `.work/` directory found. Run `npx -y workspine init` first.');
+function handleDecision(workspace, args, jsonMode) {
+  const { workDir } = getWorkPaths(workspace.workspaceRoot);
+  if (!existsSync(workDir)) throw new Error('No `.work/` directory found. Run `npx -y workspine init` first.');
   if (args[0] !== 'record') throw new Error(NEXT_USAGE);
   const id = requireFlag(args, '--id');
   const title = requireFlag(args, '--title');
@@ -1486,7 +1491,8 @@ function handleDecision(ctx, args, jsonMode) {
   const supersedes = parseFlagValue(args, '--supersedes').value;
   const privacy = parseFlagValue(args, '--privacy').value || 'repo';
   const replace = args.includes('--replace');
-  const result = recordDecision(getWorkPaths(ctx.cwd).workDir, { id, title, body, supersedes, privacy }, { replace });
+  assertFreshCheckoutForWrite(workspace);
+  const result = recordDecision(workDir, { id, title, body, supersedes, privacy }, { replace });
   const response = {
     schema_version: 1,
     operation: 'next decision record',
@@ -1499,15 +1505,17 @@ function handleDecision(ctx, args, jsonMode) {
   else console.log(`Recorded decision ${result.id}.`);
 }
 
-function handleDogfood(ctx, args, jsonMode) {
-  if (!existsSync(getWorkPaths(ctx.cwd).workDir)) throw new Error('No `.work/` directory found. Run `npx -y workspine init` first.');
+function handleDogfood(workspace, args, jsonMode) {
+  const { workDir } = getWorkPaths(workspace.workspaceRoot);
+  if (!existsSync(workDir)) throw new Error('No `.work/` directory found. Run `npx -y workspine init` first.');
   if (args[0] !== 'capture') throw new Error(NEXT_USAGE);
   const id = requireFlag(args, '--id');
   const title = requireFlag(args, '--title');
   const body = requireFlag(args, '--body');
   const backlog = parseFlagValue(args, '--backlog').value;
   const replace = args.includes('--replace');
-  const result = captureDogfoodFinding(getWorkPaths(ctx.cwd).workDir, { id, title, body, backlog }, { replace });
+  assertFreshCheckoutForWrite(workspace);
+  const result = captureDogfoodFinding(workDir, { id, title, body, backlog }, { replace });
   const response = {
     schema_version: 1,
     operation: 'next dogfood capture',

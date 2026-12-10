@@ -6,6 +6,8 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { pathToFileURL } = require('url');
+const { spawnSync } = require('child_process');
+const assert = require('node:assert/strict');
 
 const BIN_DIR = path.join(__dirname, '..', 'bin');
 const CLI_PATH = path.join(BIN_DIR, 'gsdd.mjs');
@@ -93,6 +95,44 @@ function cleanup(tmpDir) {
   fs.rmSync(tmpDir, { recursive: true, force: true });
 }
 
+function git(cwd, args) {
+  const result = spawnSync('git', args, { cwd, encoding: 'utf8' });
+  assert.equal(result.status, 0, `git ${args.join(' ')} failed: ${result.stderr}`);
+  return result.stdout;
+}
+
+async function initTrackedWorkspace(root) {
+  const init = await runCliAsMain(root, ['init', '--auto', '--tools', 'agents']);
+  assert.equal(init.exitCode, 0, init.output);
+  const work = path.join(root, '.work');
+  fs.writeFileSync(path.join(work, 'ROADMAP.md'), '# Roadmap\n\n- [ ] **Phase 1: First**\n');
+  fs.writeFileSync(path.join(work, 'state.json'), '{"current_state":"plan"}\n');
+  git(root, ['init', '-b', 'main']);
+  git(root, ['add', '-A']);
+  git(root, ['add', '-f', '.work/ROADMAP.md', '.work/state.json']);
+  git(root, ['-c', 'user.name=Fixture', '-c', 'user.email=fixture', 'commit', '-m', 'initial']);
+  return work;
+}
+
+function advanceUpstream(root, remoteFile, { fetch = true } = {}) {
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'gsdd-upstream-'));
+  const remote = path.join(scratch, 'remote.git');
+  const clone = path.join(scratch, 'clone');
+  try {
+    git(scratch, ['init', '--bare', '-b', 'main', remote]);
+    git(root, ['remote', 'add', 'origin', remote]);
+    git(root, ['push', '-u', 'origin', 'main']);
+    git(scratch, ['clone', remote, clone]);
+    fs.writeFileSync(path.join(clone, remoteFile), 'v2\n');
+    git(clone, ['add', remoteFile]);
+    git(clone, ['-c', 'user.name=Fixture', '-c', 'user.email=fixture', 'commit', '-m', 'remote change']);
+    git(clone, ['push']);
+    if (fetch) git(root, ['fetch', 'origin']);
+  } finally {
+    cleanup(scratch);
+  }
+}
+
 function setNonInteractiveStdin() {
   const descriptor = Object.getOwnPropertyDescriptor(process.stdin, 'isTTY');
   Object.defineProperty(process.stdin, 'isTTY', {
@@ -138,8 +178,11 @@ async function withEnv(overrides, fn) {
 }
 
 module.exports = {
+  advanceUpstream,
   cleanup,
   createTempProject,
+  git,
+  initTrackedWorkspace,
   loadGsdd,
   readJson,
   runCliAsMain,

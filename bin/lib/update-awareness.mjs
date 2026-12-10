@@ -1,6 +1,7 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync } from 'fs';
 import { relative, resolve, join } from 'path';
 import { resolveWorkspaceContext } from './workspace-root.mjs';
+import { findStaleCheckoutRisk } from './control-map.mjs';
 import { assertStateAuthority } from './state-dir.mjs';
 import { createAtomicFileWriter, writeFileAtomic } from './atomic-write.mjs';
 
@@ -269,6 +270,7 @@ export async function maybeShowUpdateNotice({ cwd = process.cwd(), command, args
   try { context = resolveWorkspaceContext(args, { cwd, env }); } catch { return { args: forwardedArgs, checked: false }; }
   if (context.invalid) return { args: forwardedArgs, checked: false };
   try { assertStateAuthority(context.state); } catch { return { args: forwardedArgs, checked: false }; }
+  if (findStaleCheckoutRisk(context)) return { args: forwardedArgs, checked: false };
   const paths = cachePaths(context.planningDir, atomic);
   if (!paths) return { args: forwardedArgs, checked: false };
   const currentTime = new Date(now()).getTime();
