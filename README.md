@@ -92,6 +92,6 @@ lifecycle and helper machinery stays in the repository for the agents and for in
 - [Changelog](CHANGELOG.md) for migration and compatibility notes.
 
 Workspine requires Node `>=22`. The compatibility command `workspine init` remains available throughout
-the `0.35.x` release line. The `gsdd` binary alias is removed in the next minor release.
+the `0.35.x` release line. The `gsdd` binary alias is removed in 0.36.
 
 MIT. See [LICENSE](LICENSE).

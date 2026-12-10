@@ -44,7 +44,7 @@ jobs:
           test -f "$PACKAGE_DIR/distilled/references/observation-record.md"
           test ! -e "$PACKAGE_DIR/tests"
           node -e "const pkg=require(process.argv[1]); if (pkg.scripts?.test || pkg.scripts?.['test:gsdd']) process.exit(1)" "$PACKAGE_DIR/package.json"
-          ./node_modules/.bin/gsdd help
+          ./node_modules/.bin/workspine help
       - name: Phase08 packed flow evaluation
         env:
           WORKSPINE_UPDATE_AWARENESS: '0'

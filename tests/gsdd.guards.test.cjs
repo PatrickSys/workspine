@@ -3787,8 +3787,8 @@ describe('G37 - Launch Surface Consistency', () => {
       }
       assert.match(content, /keep working|retained/i,
         `${label} must say why the gsdd names stayed. FIX: Explain that the old names are kept so existing installs keep working.`);
-      assert.match(content, /`gsdd`[^`]{0,160}removed at the next minor|removed at the next minor[^`]{0,160}`gsdd`/i,
-        `${label} must record that the gsdd binary alias is removed at the next minor. FIX: Add the deprecation note next to the retained-names explanation.`);
+      assert.match(content, /`gsdd`[^`]{0,160}removed (?:at the next minor|in 0\.36)|removed (?:at the next minor|in 0\.36)[^`]{0,160}`gsdd`/i,
+        `${label} must record that the gsdd binary alias is removed in 0.36. FIX: Add the deprecation note next to the retained-names explanation.`);
     }
     assert.match(distilledReadme, /began as a fork of.*Get Shit Done/i,
       'distilled/README.md must keep the same brief appreciative lineage note. FIX: Mirror the concise lineage note in the distilled public surface.');
@@ -3820,8 +3820,8 @@ describe('G37 - Launch Surface Consistency', () => {
       'package.json name must be workspine. FIX: Keep the package name aligned with README install commands.');
     assert.strictEqual(pkg.bin.workspine, 'bin/gsdd.mjs',
       'package.json bin.workspine must be bin/gsdd.mjs. FIX: Keep the workspine command aligned with README guidance.');
-    assert.strictEqual(pkg.bin.gsdd, 'bin/gsdd.mjs',
-      'package.json bin.gsdd must remain bin/gsdd.mjs. FIX: Keep the gsdd command aligned with README guidance.');
+    assert.strictEqual(pkg.bin.gsdd, undefined,
+      'package.json must not ship the gsdd alias in 0.36. FIX: Keep the gsdd command removed, as README guidance says.');
   });
 
   test('agents.block keeps launch proof posture out of consumer governance text', () => {
@@ -4366,8 +4366,8 @@ describe('G43 - Release Packaging Audit', () => {
       'smoke.yml must assert source tests are absent from the installed package. FIX: Check the installed package, not the checkout.');
     assert.match(smokeWorkflow, /pkg\.scripts\?\.test \|\| pkg\.scripts\?\.\['test:gsdd'\]/,
       'smoke.yml must reject source-only test scripts in the installed package metadata. FIX: Inspect installed package.json.');
-    assert.match(smokeWorkflow, /node_modules\/.bin\/gsdd help/,
-      'smoke.yml must run gsdd help from the disposable installed package. FIX: Execute the installed binary.');
+    assert.match(smokeWorkflow, /node_modules\/.bin\/workspine help/,
+      'smoke.yml must run workspine help from the disposable installed package. FIX: Execute the installed binary.');
   });
 });
 

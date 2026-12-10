@@ -1,6 +1,6 @@
 # Workspine User Guide
 
-A detailed reference for Workspine workflows, troubleshooting, and configuration. Start with the [README](../README.md) for the shortest first-use path. Workspine is the public product name; the npm package and public CLI are `workspine`, durable project state lives in `.work/`, and the workflows are `work-*`. Runtime floor: Node >=22. Human install/update commands use `npx -y workspine ...`; the `gsdd` helper name is retained so existing generated workspaces keep working, while the `gsdd` binary alias is removed at the next minor release.
+A detailed reference for Workspine workflows, troubleshooting, and configuration. Start with the [README](../README.md) for the shortest first-use path. Workspine is the public product name; the npm package and public CLI are `workspine`, durable project state lives in `.work/`, and the workflows are `work-*`. Runtime floor: Node >=22. Human install/update commands use `npx -y workspine ...`; the `gsdd` helper name is retained so existing generated workspaces keep working, while the `gsdd` binary alias was removed in 0.36.
 
 The tracked consumer evidence is indexed at [`docs/proof/consumer-node-cli/README.md`](proof/consumer-node-cli/README.md).
 
@@ -348,7 +348,7 @@ Details worth knowing before you script it:
 | `npx -y workspine phase-status` | Inspect phase status |
 | `npx -y workspine help` | Show the concise first-use and core-command summary; this guide owns the detailed command reference |
 
-If `workspine` is globally installed, you can use the shorter `gsdd ...` form for the same commands. Generated workflow helper calls do not use the global binary; they run through `node .work/bin/gsdd.mjs ...` from the repo root. The `gsdd` binary alias is removed at the next minor release, so new scripts and CI should call `workspine ...` directly.
+The `gsdd` binary alias was removed in 0.36; if `workspine` is globally installed, call `workspine ...` for the same commands. Generated workflow helper calls do not use the global binary; they run through `node .work/bin/gsdd.mjs ...` from the repo root. New scripts and CI should call `workspine ...` directly.
 
 Global repair checks remain available as `workspine health --global` and `workspine update --global` (or `-g`).
 

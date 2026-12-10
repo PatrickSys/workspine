@@ -235,7 +235,7 @@ describe('public surface language gate', () => {
 
     assert.match(readme, /compatibility command `workspine init` remains available throughout\s+the `0\.35\.x` release line\./i);
     assert.doesNotMatch(readme, /compatibility command `workspine init`[^\n]*0\.35\.0/i);
-    assert.match(readme, /The `gsdd` binary alias is removed in the next minor release\./i);
+    assert.match(readme, /The `gsdd` binary alias is removed in 0\.36\./i);
 
     const frictionVersionField = friction.match(/id: workspine-version[\s\S]*?(?=\n  - type:|$)/)?.[0] || '';
     assert.match(frictionVersionField, /placeholder:\s*0\.35\.x/);
