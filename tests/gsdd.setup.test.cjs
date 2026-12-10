@@ -266,6 +266,50 @@ describe('gsdd setup facade', () => {
     }
   });
 
+  test('migration refuses destination type conflicts before moving state', async () => {
+    const setup = ['setup', '--migrate', '--yes'];
+    const init = ['init', '--migrate', '--auto', '--tools', 'agents'];
+    const cases = [
+      { target: '.planning/phases', type: 'file' },
+      { target: '.planning/research', type: 'file' },
+      { target: '.planning/graph', type: 'file' },
+      { target: '.planning/state.json', type: 'directory' },
+      { target: 'goal.md', type: 'junction' },
+      { target: '.planning/PROJECT_BRIEF.md', type: 'directory', brief: 'brief.md' },
+    ];
+
+    for (const { target, type, brief } of cases) {
+      const commands = brief ? [[...init, '--brief', brief]] : [setup, init];
+      for (const args of commands) {
+        const root = path.join(tmpDir, `${path.basename(target)}-${args[0]}`);
+        const legacy = path.join(root, '.planning');
+        const conflict = path.join(root, target);
+        const outside = `${root}-outside`;
+        writeFile(path.join(legacy, 'config.json'), JSON.stringify({ initVersion: 'v1.1' }));
+        writeFile(path.join(legacy, 'consumer.bin'), Buffer.from([0, 1, 13, 10, 255]));
+        if (type === 'file') writeFile(conflict, 'Keep these bytes.\n');
+        if (type === 'directory') fs.mkdirSync(conflict);
+        if (type === 'junction') {
+          fs.mkdirSync(outside);
+          fs.symlinkSync(outside, conflict, 'junction');
+        }
+        if (brief) writeFile(path.join(root, brief), '# Project brief\n');
+        const before = snapshotTree(root);
+
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          const result = await runCliAsMain(root, args);
+          assert.strictEqual(result.exitCode, 1, result.output);
+          assert.match(result.output, /Legacy state migration failed: Refusing migration:/);
+          assert.ok(result.output.includes(target), result.output);
+          assert.ok(fs.existsSync(legacy), 'failed preflight must leave .planning in place');
+          assert.strictEqual(fs.existsSync(path.join(root, '.work')), false);
+          assert.deepStrictEqual(snapshotTree(root), before, 'refusal and retry must preserve every path and byte');
+          if (type === 'junction') assert.deepStrictEqual(fs.readdirSync(outside), []);
+        }
+      }
+    }
+  });
+
   test('bare interactive setup defaults to this repo and recommended portable skills with one consent', async () => {
     let consentPrompts = 0;
     const result = await runPromptedSetup(tmpDir, [], {

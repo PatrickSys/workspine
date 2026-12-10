@@ -37,7 +37,7 @@ import { createAdapterRegistry } from '../adapters/index.mjs';
 import { migrateLegacyState } from './state-migration.mjs';
 import { resolveStateDir, stateAuthorityGate, MIGRATION_COMMAND } from './state-dir.mjs';
 import { resolveWorkspaceContext } from './workspace-root.mjs';
-import { ensureWorkStructure } from './work-context.mjs';
+import { ensureWorkStructure, getWorkPaths, WORK_STRUCTURE_DIRECTORIES, WORK_STRUCTURE_FILES } from './work-context.mjs';
 import { workflowId } from './workflows.mjs';
 import {
   collectGlobalInstallSpecs,
@@ -133,6 +133,34 @@ function preflightInitState(ctx, { isAuto, preselectedConfig = null }) {
   const selectedConfig = readSelectedConfig({ planningDir, isAuto, preselectedConfig });
   preflightCommitDocsOwnership(ctx.cwd, stateDirName, selectedConfig);
   return { templatePlan, selectedConfig };
+}
+
+function preflightMigrationWriteTargets({ cwd, planningDir, briefSource }) {
+  const directories = new Set(['phases', 'research', 'templates', 'templates/roles', 'bin', ...WORK_STRUCTURE_DIRECTORIES]);
+  const files = ['config.json', 'generation-manifest.json', 'migration-receipt.json', ...WORK_STRUCTURE_FILES];
+  if (briefSource) files.push('PROJECT_BRIEF.md');
+
+  const targets = [
+    ...Array.from(directories, (path) => ({ path: join(planningDir, path), directory: true })),
+    ...files.map((path) => ({ path: join(planningDir, path), directory: false })),
+    { path: getWorkPaths(cwd).rootGoal, directory: false },
+  ];
+  for (const target of targets) {
+    const parts = relative(cwd, target.path).split(sep);
+    let currentPath = cwd;
+    for (const [index, part] of parts.entries()) {
+      currentPath = join(currentPath, part);
+      const stat = lstatSync(currentPath, { throwIfNoEntry: false });
+      if (!stat) break;
+
+      const directory = index < parts.length - 1 || target.directory;
+      if (directory ? stat.isDirectory() : stat.isFile()) continue;
+
+      const displayPath = parts.slice(0, index + 1).join('/');
+      const required = directory ? 'a directory' : 'a regular file';
+      throw new Error(`Refusing migration: ${displayPath} must be ${required}. Move it aside and retry; nothing was moved.`);
+    }
+  }
 }
 
 /**
@@ -323,6 +351,7 @@ export function createCmdInit(ctx) {
           stateDirName: initCtx.stateDirName,
         });
         preflightPlanningCliHelpersReadOnly({ ...initCtx, planningDir: state.legacyDir });
+        preflightMigrationWriteTargets({ cwd: initCtx.cwd, planningDir: state.legacyDir, briefSource });
         migrateLegacyState(initCtx.cwd);
       } catch (error) {
         console.error(`ERROR: Legacy state migration failed: ${error.message}`);
