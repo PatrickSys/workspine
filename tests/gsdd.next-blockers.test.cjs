@@ -25,6 +25,22 @@ describe('next --json consumes control-map blockers', () => {
     if (clone) fs.rmSync(clone, { recursive: true, force: true });
   });
 
+  function advanceUpstream(remoteFile) {
+    remote = fs.mkdtempSync(path.join(os.tmpdir(), 'gsdd-next-remote-'));
+    git(remote, ['init', '--bare', '-b', 'main', '.']);
+    git(tmp, ['remote', 'add', 'origin', remote]);
+    git(tmp, ['push', '-u', 'origin', 'main']);
+    clone = fs.mkdtempSync(path.join(os.tmpdir(), 'gsdd-next-clone-'));
+    git(clone, ['clone', remote, '.']);
+    git(clone, ['config', 'user.email', 'test@example.com']);
+    git(clone, ['config', 'user.name', 'Test User']);
+    fs.writeFileSync(path.join(clone, remoteFile), 'v2\n');
+    git(clone, ['add', remoteFile]);
+    git(clone, ['commit', '-m', 'remote change']);
+    git(clone, ['push']);
+    git(tmp, ['fetch', 'origin']);
+  }
+
   test('dirty tracked file while behind upstream -> blocked_by names the risk', async () => {
     const init = await runCliAsMain(tmp, ['init', '--auto', '--tools', 'agents']);
     assert.strictEqual(init.exitCode, 0, init.output);
@@ -34,19 +50,7 @@ describe('next --json consumes control-map blockers', () => {
     fs.writeFileSync(path.join(tmp, 'tracked.txt'), 'v1\n');
     git(tmp, ['add', 'tracked.txt']);
     git(tmp, ['commit', '-m', 'initial']);
-    remote = fs.mkdtempSync(path.join(os.tmpdir(), 'gsdd-next-remote-'));
-    git(remote, ['init', '--bare', '-b', 'main', '.']);
-    git(tmp, ['remote', 'add', 'origin', remote]);
-    git(tmp, ['push', '-u', 'origin', 'main']);
-    clone = fs.mkdtempSync(path.join(os.tmpdir(), 'gsdd-next-clone-'));
-    git(clone, ['clone', remote, '.']);
-    git(clone, ['config', 'user.email', 'test@example.com']);
-    git(clone, ['config', 'user.name', 'Test User']);
-    fs.writeFileSync(path.join(clone, 'tracked.txt'), 'v2\n');
-    git(clone, ['add', 'tracked.txt']);
-    git(clone, ['commit', '-m', 'remote change']);
-    git(clone, ['push']);
-    git(tmp, ['fetch', 'origin']);
+    advanceUpstream('tracked.txt');
     fs.writeFileSync(path.join(tmp, 'tracked.txt'), 'local dirty\n');
 
     const result = await runCliAsMain(tmp, ['next', '--json']);
@@ -57,6 +61,33 @@ describe('next --json consumes control-map blockers', () => {
     assert.ok(packet.repo_warnings.length > 0,
       'repo_warnings must not be empty when the checkout is dirty and behind upstream');
   });
+
+  for (const bootstrapFile of ['.work/ROADMAP.md', 'AGENTS.md']) {
+    test(`dirty tracked ${bootstrapFile} while behind upstream blocks planning`, async () => {
+      const init = await runCliAsMain(tmp, ['init', '--auto', '--tools', 'agents']);
+      assert.strictEqual(init.exitCode, 0, init.output);
+      fs.writeFileSync(path.join(tmp, '.work', 'ROADMAP.md'), '# Roadmap\n\n- [ ] **Phase 1: First**\n');
+      fs.writeFileSync(path.join(tmp, 'tracked.txt'), 'v1\n');
+      git(tmp, ['init', '-b', 'main']);
+      git(tmp, ['config', 'user.email', 'test@example.com']);
+      git(tmp, ['config', 'user.name', 'Test User']);
+      git(tmp, ['add', '-A']);
+      git(tmp, ['commit', '-m', 'initial']);
+      advanceUpstream('other.txt');
+      fs.appendFileSync(path.join(tmp, bootstrapFile), '\nLocal edit\n');
+
+      const next = await runCliAsMain(tmp, ['next', '--json']);
+      assert.strictEqual(next.exitCode, 0, next.output);
+      const packet = JSON.parse(next.output);
+      const preflight = await runCliAsMain(tmp, ['lifecycle-preflight', 'plan', '1', '--json']);
+      const { allowed, reason } = JSON.parse(preflight.output);
+      const risk = 'canonical_dirty_behind_upstream';
+      assert.deepStrictEqual(
+        { blockedByRisk: packet.blocked_by.includes(risk), allowed, reason },
+        { blockedByRisk: true, allowed: false, reason: risk },
+      );
+    });
+  }
 
   test('many worktrees and dense discovery preserve checkpoint readback and malformed resume refusal', async () => {
     git(tmp, ['init', '-b', 'main']);
