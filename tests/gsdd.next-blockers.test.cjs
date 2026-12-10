@@ -5,54 +5,14 @@
 const { test, describe, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
-const { createTempProject, cleanup, runCliAsMain } = require('./gsdd.helpers.cjs');
-
-function git(cwd, args) {
-  const r = spawnSync('git', args, { cwd, encoding: 'utf-8' });
-  assert.strictEqual(r.status, 0, `git ${args.join(' ')} failed: ${r.stderr}`);
-  return r.stdout;
-}
+const { advanceUpstream, createTempProject, cleanup, git, initTrackedWorkspace, runCliAsMain, withEnv } = require('./gsdd.helpers.cjs');
 
 describe('next --json consumes control-map blockers', () => {
-  let tmp; let remote; let clone;
-  beforeEach(() => { tmp = createTempProject(); remote = null; clone = null; });
-  afterEach(() => {
-    cleanup(tmp);
-    if (remote) fs.rmSync(remote, { recursive: true, force: true });
-    if (clone) fs.rmSync(clone, { recursive: true, force: true });
-  });
-
-  function advanceUpstream(remoteFile, { fetch = true } = {}) {
-    remote = fs.mkdtempSync(path.join(os.tmpdir(), 'gsdd-next-remote-'));
-    git(remote, ['init', '--bare', '-b', 'main', '.']);
-    git(tmp, ['remote', 'add', 'origin', remote]);
-    git(tmp, ['push', '-u', 'origin', 'main']);
-    clone = fs.mkdtempSync(path.join(os.tmpdir(), 'gsdd-next-clone-'));
-    git(clone, ['clone', remote, '.']);
-    git(clone, ['config', 'user.email', 'test@example.com']);
-    git(clone, ['config', 'user.name', 'Test User']);
-    fs.writeFileSync(path.join(clone, remoteFile), 'v2\n');
-    git(clone, ['add', remoteFile]);
-    git(clone, ['commit', '-m', 'remote change']);
-    git(clone, ['push']);
-    if (fetch) git(tmp, ['fetch', 'origin']);
-  }
-
-  async function initTrackedWorkspace() {
-    const init = await runCliAsMain(tmp, ['init', '--auto', '--tools', 'agents']);
-    assert.strictEqual(init.exitCode, 0, init.output);
-    const work = path.join(tmp, '.work');
-    fs.writeFileSync(path.join(work, 'ROADMAP.md'), '# Roadmap\n\n- [ ] **Phase 1: First**\n');
-    fs.writeFileSync(path.join(work, 'state.json'), '{"current_state":"plan"}\n');
-    git(tmp, ['init', '-b', 'main']);
-    git(tmp, ['add', '-A']);
-    git(tmp, ['add', '-f', '.work/ROADMAP.md', '.work/state.json']);
-    git(tmp, ['-c', 'user.name=Fixture', '-c', 'user.email=fixture', 'commit', '-m', 'initial']);
-    return work;
-  }
+  let tmp;
+  beforeEach(() => { tmp = createTempProject(); });
+  afterEach(() => { cleanup(tmp); });
 
   test('dirty tracked file while behind upstream -> blocked_by names the risk', async () => {
     const init = await runCliAsMain(tmp, ['init', '--auto', '--tools', 'agents']);
@@ -63,7 +23,7 @@ describe('next --json consumes control-map blockers', () => {
     fs.writeFileSync(path.join(tmp, 'tracked.txt'), 'v1\n');
     git(tmp, ['add', 'tracked.txt']);
     git(tmp, ['commit', '-m', 'initial']);
-    advanceUpstream('tracked.txt');
+    advanceUpstream(tmp, 'tracked.txt');
     fs.writeFileSync(path.join(tmp, 'tracked.txt'), 'local dirty\n');
 
     const result = await runCliAsMain(tmp, ['next', '--json']);
@@ -86,7 +46,7 @@ describe('next --json consumes control-map blockers', () => {
       git(tmp, ['config', 'user.name', 'Test User']);
       git(tmp, ['add', '-A']);
       git(tmp, ['commit', '-m', 'initial']);
-      advanceUpstream('other.txt');
+      advanceUpstream(tmp, 'other.txt');
       fs.appendFileSync(path.join(tmp, bootstrapFile), '\nLocal edit\n');
 
       const next = await runCliAsMain(tmp, ['next', '--json']);
@@ -103,8 +63,8 @@ describe('next --json consumes control-map blockers', () => {
   }
 
   test('stale checkout refuses scaffold and lifecycle-transition before writing', async () => {
-    const work = await initTrackedWorkspace();
-    advanceUpstream('other.txt');
+    const work = await initTrackedWorkspace(tmp);
+    advanceUpstream(tmp, 'other.txt');
     fs.appendFileSync(path.join(work, 'ROADMAP.md'), '\nLocal edit\n');
 
     const phasesDir = path.join(work, 'phases');
@@ -121,7 +81,7 @@ describe('next --json consumes control-map blockers', () => {
     const transition = await runCliAsMain(tmp, [
       'lifecycle-transition', 'plan', '--plan', '.work/phases/01-first/01-PLAN.md', '--authority', 'workflow', '--json',
     ]);
-    const { status, error_code, changed } = JSON.parse(transition.output);
+    const { status, error_code, changed, evidence } = JSON.parse(transition.output);
     const code = 'canonical_dirty_behind_upstream';
     assert.deepStrictEqual({
       scaffoldExitCode: scaffold.exitCode,
@@ -132,6 +92,7 @@ describe('next --json consumes control-map blockers', () => {
       status,
       error_code,
       changed,
+      evidence,
       stateUnchanged: fs.readFileSync(statePath).equals(before),
     }, {
       scaffoldExitCode: 1,
@@ -142,7 +103,34 @@ describe('next --json consumes control-map blockers', () => {
       status: 'error',
       error_code: code,
       changed: false,
+      evidence: ['node .work/bin/gsdd.mjs control-map --json'],
       stateUnchanged: true,
+    });
+  });
+
+  test('stale checkout refuses phase-status before writing ROADMAP', async () => {
+    const work = await initTrackedWorkspace(tmp);
+    advanceUpstream(tmp, 'other.txt');
+    const roadmap = path.join(work, 'ROADMAP.md');
+    fs.appendFileSync(roadmap, '\nLocal edit\n');
+    const before = fs.readFileSync(roadmap);
+    const args = ['phase-status', '1', 'in_progress'];
+    const risk = /canonical_dirty_behind_upstream/;
+
+    await withEnv({ GSDD_UPDATE_AWARENESS: '0' }, async () => {
+      const publicCli = await runCliAsMain(tmp, args);
+      const publicUnchanged = fs.readFileSync(roadmap).equals(before);
+      if (!publicUnchanged) fs.writeFileSync(roadmap, before);
+      const helper = spawnSync(process.execPath, [path.join(work, 'bin', 'gsdd.mjs'), ...args], {
+        cwd: tmp, encoding: 'utf8',
+      });
+      assert.deepStrictEqual({
+        publicCli: [publicCli.exitCode, risk.test(publicCli.output), publicUnchanged],
+        helper: [helper.status, risk.test(helper.stdout + helper.stderr), fs.readFileSync(roadmap).equals(before)],
+      }, {
+        publicCli: [1, true, true],
+        helper: [1, true, true],
+      });
     });
   });
 
@@ -152,8 +140,8 @@ describe('next --json consumes control-map blockers', () => {
     ['last_fetch_only', 'info'],
   ]) {
     test(`unknown upstream freshness is reported, not blocked (${reason})`, async () => {
-      const work = await initTrackedWorkspace();
-      advanceUpstream('other.txt', { fetch: reason !== 'last_fetch_only' });
+      const work = await initTrackedWorkspace(tmp);
+      advanceUpstream(tmp, 'other.txt', { fetch: reason !== 'last_fetch_only' });
       const { pathToFileURL } = require('node:url');
       const { buildControlMap } = await import(pathToFileURL(path.join(__dirname, '..', 'bin', 'lib', 'control-map.mjs')).href);
       const code = 'canonical_upstream_unverified';

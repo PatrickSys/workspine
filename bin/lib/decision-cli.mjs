@@ -1,5 +1,6 @@
 import { existsSync } from 'fs';
 import { output, parseFlagValue } from './cli-utils.mjs';
+import { assertFreshCheckoutForWrite } from './control-map.mjs';
 import { resolveWorkspaceContext } from './workspace-root.mjs';
 import { assertStateAuthority } from './state-dir.mjs';
 import {
@@ -56,6 +57,7 @@ function executeRememberCandidate(workspace, workDir, text, args) {
     return fail(REMEMBER_USAGE);
   }
   if (forRef.invalid) return fail(REMEMBER_USAGE);
+  assertFreshCheckoutForWrite({ workspaceRoot: workspace.workspaceRoot, planningDir: workDir });
   const result = writeDecisionRecord(workDir, {
     type,
     status,
@@ -85,6 +87,7 @@ export function cmdDecisions(...rawArgs) {
     const [subcommand, subject, ...args] = workspace.args;
     if (!subject || subject.startsWith('--')) return fail(DECISIONS_USAGE);
     if (['promote', 'reject', 'invalidate'].includes(subcommand)) {
+      assertFreshCheckoutForWrite({ workspaceRoot: workspace.workspaceRoot, planningDir: workDir });
       if (subcommand === 'promote') {
         const promotion = parsePromotionArgs(args);
         if (!promotion) return fail(DECISIONS_USAGE);

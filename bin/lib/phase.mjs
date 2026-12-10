@@ -6,7 +6,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync, statSync, lstatSync, realpathSync } from 'fs';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'path';
 import { output, scaffoldArgumentError } from './cli-utils.mjs';
-import { findStaleCheckoutRisk } from './control-map.mjs';
+import { assertFreshCheckoutForWrite } from './control-map.mjs';
 import {
   activeRoadmapLines,
   evaluateLifecycleState,
@@ -1115,7 +1115,7 @@ export function updateRoadmapPhaseStatus(roadmap, phaseNumber, status) {
 }
 
 export function cmdPhaseStatus(...args) {
-  const { args: normalizedArgs, planningDir, state, invalid, error } = resolveWorkspaceContext(args);
+  const { args: normalizedArgs, workspaceRoot, planningDir, state, invalid, error } = resolveWorkspaceContext(args);
   if (invalid) {
     console.error(error);
     process.exitCode = 1;
@@ -1132,8 +1132,8 @@ export function cmdPhaseStatus(...args) {
   }
 
   try {
+    assertFreshCheckoutForWrite({ workspaceRoot, planningDir });
     const lifecycle = evaluateLifecycleState({ planningDir });
-    const workspaceRoot = resolve(planningDir, '..');
     const workDir = getWorkPaths(workspaceRoot).workDir;
     const nativeMilestoneDir = resolveActiveMilestoneDir(workDir);
     const nativePhasesDir = join(nativeMilestoneDir, 'phases');
@@ -1549,9 +1549,10 @@ export function cmdScaffold(...args) {
     console.error(argumentError);
     process.exitCode = 1; return;
   }
-  const staleRisk = findStaleCheckoutRisk({ workspaceRoot, planningDir });
-  if (staleRisk) {
-    console.error(`${staleRisk.code}: ${staleRisk.message} ${staleRisk.fix_hint}`);
+  try {
+    assertFreshCheckoutForWrite({ workspaceRoot, planningDir });
+  } catch (error) {
+    console.error(error.message);
     process.exitCode = 1;
     return;
   }

@@ -8,6 +8,7 @@ import { join } from 'path';
 import { CLAUDE_MODEL_PROFILES } from '../adapters/claude.mjs';
 import { detectOpenCodeConfiguredModel } from '../adapters/opencode.mjs';
 import { parseFlagValue, output } from './cli-utils.mjs';
+import { assertFreshCheckoutForWrite } from './control-map.mjs';
 import { validateCommandShape } from './init-runtime.mjs';
 import { assertStateAuthority, resolveStateDir } from './state-dir.mjs';
 import { resolveWorkspaceContext } from './workspace-root.mjs';
@@ -185,6 +186,18 @@ export function writeProjectConfig(config, cwd = process.cwd()) {
   writeFileSync(configPath, JSON.stringify(config, null, 2));
 }
 
+function writeConfigCommand(config, cwd) {
+  try {
+    assertFreshCheckoutForWrite({ workspaceRoot: cwd, planningDir: resolveStateDir(cwd).dir });
+  } catch (error) {
+    console.error(`ERROR: ${error.message}`);
+    process.exitCode = 1;
+    return false;
+  }
+  writeProjectConfig(config, cwd);
+  return true;
+}
+
 export function getPortableAgentProfile(config, agentId) {
   const override = config.agentModelProfiles?.[agentId];
   if (VALID_MODEL_PROFILES.includes(override)) return override;
@@ -342,7 +355,7 @@ function cmdModelsProfile(profile, cwd) {
   }
 
   result.config.modelProfile = profile;
-  writeProjectConfig(result.config, cwd);
+  if (!writeConfigCommand(result.config, cwd)) return;
   console.log(`  - set modelProfile to ${profile}`);
   console.log('  Run workspine update to regenerate adapter files.');
 }
@@ -377,7 +390,7 @@ function cmdModelsAgentProfile(args, cwd) {
 
   result.config.agentModelProfiles = result.config.agentModelProfiles || {};
   result.config.agentModelProfiles[agent] = profile;
-  writeProjectConfig(result.config, cwd);
+  if (!writeConfigCommand(result.config, cwd)) return;
   console.log(`  - set ${agent} semantic profile to ${profile}`);
   console.log('  Run workspine update to regenerate adapter files.');
 }
@@ -409,7 +422,7 @@ function cmdModelsClearAgentProfile(args, cwd) {
       delete result.config.agentModelProfiles;
     }
   }
-  writeProjectConfig(result.config, cwd);
+  if (!writeConfigCommand(result.config, cwd)) return;
   console.log(`  - cleared semantic profile override for ${agent}`);
   console.log('  Run workspine update to regenerate adapter files.');
 }
@@ -456,7 +469,7 @@ function cmdModelsSetRuntimeOverride(args, cwd) {
   result.config.runtimeModelOverrides = result.config.runtimeModelOverrides || {};
   result.config.runtimeModelOverrides[runtime] = result.config.runtimeModelOverrides[runtime] || {};
   result.config.runtimeModelOverrides[runtime][agent] = model.trim();
-  writeProjectConfig(result.config, cwd);
+  if (!writeConfigCommand(result.config, cwd)) return;
   console.log(`  - set ${runtime} runtime override for ${agent}`);
   console.log('  Run workspine update to regenerate adapter files.');
 }
@@ -498,7 +511,7 @@ function cmdModelsClearRuntimeOverride(args, cwd) {
       delete result.config.runtimeModelOverrides;
     }
   }
-  writeProjectConfig(result.config, cwd);
+  if (!writeConfigCommand(result.config, cwd)) return;
   console.log(`  - cleared ${runtime} runtime override for ${agent}`);
   console.log('  Run workspine update to regenerate adapter files.');
 }
@@ -650,7 +663,7 @@ function cmdRigorSetProfile(level, cwd) {
   result.config.researchDepth = resolved.researchDepth;
   result.config.workflow = { ...resolved.workflow };
   const after = describeRigorFlags(result.config);
-  writeProjectConfig(result.config, cwd);
+  if (!writeConfigCommand(result.config, cwd)) return;
 
   console.log(`  - set rigor to ${level}${level === 'max' ? ' (compatibility input; uses high gates)' : ''}`);
   printChangedFlags(before, after);
@@ -677,7 +690,7 @@ function cmdRigorSetStep(step, level, cwd) {
   result.config.rigorOverrides = result.config.rigorOverrides || {};
   const previous = result.config.rigorOverrides[step] ?? `(follows ${result.config.rigorProfile ?? 'medium'})`;
   result.config.rigorOverrides[step] = level;
-  writeProjectConfig(result.config, cwd);
+  if (!writeConfigCommand(result.config, cwd)) return;
   console.log(`  - set ${step} rigor override: ${previous} -> ${level}`);
 }
 

@@ -902,3 +902,13 @@ export function findStaleCheckoutRisk({ workspaceRoot, planningDir, controlMapRe
   const map = controlMapReport || buildControlMap({ workspaceRoot, planningDir });
   return map.risks.find((risk) => risk.code === 'canonical_dirty_behind_upstream') || null;
 }
+
+export function assertFreshCheckoutForWrite(context) {
+  const risk = findStaleCheckoutRisk(context);
+  if (risk) {
+    const error = new Error(`${risk.code}: ${risk.message} ${risk.fix_hint}`);
+    error.code = risk.code;
+    error.risk = risk;
+    throw error;
+  }
+}
