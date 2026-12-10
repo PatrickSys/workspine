@@ -6,6 +6,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync, statSync, lstatSync, realpathSync } from 'fs';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'path';
 import { output, scaffoldArgumentError } from './cli-utils.mjs';
+import { findStaleCheckoutRisk } from './control-map.mjs';
 import {
   activeRoadmapLines,
   evaluateLifecycleState,
@@ -1528,7 +1529,7 @@ export function cmdVerify(...args) {
 }
 
 export function cmdScaffold(...args) {
-  const { args: normalizedArgs, planningDir, state, invalid, error } = resolveWorkspaceContext(args);
+  const { args: normalizedArgs, workspaceRoot, planningDir, state, invalid, error } = resolveWorkspaceContext(args);
   if (invalid) {
     console.error(error);
     process.exitCode = 1;
@@ -1547,6 +1548,12 @@ export function cmdScaffold(...args) {
   if (argumentError) {
     console.error(argumentError);
     process.exitCode = 1; return;
+  }
+  const staleRisk = findStaleCheckoutRisk({ workspaceRoot, planningDir });
+  if (staleRisk) {
+    console.error(`${staleRisk.code}: ${staleRisk.message} ${staleRisk.fix_hint}`);
+    process.exitCode = 1;
+    return;
   }
   mkdirSync(planningDir, { recursive: true });
   const phasesDir = join(planningDir, 'phases');

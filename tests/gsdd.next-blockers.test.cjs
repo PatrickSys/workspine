@@ -41,6 +41,19 @@ describe('next --json consumes control-map blockers', () => {
     git(tmp, ['fetch', 'origin']);
   }
 
+  async function initTrackedWorkspace() {
+    const init = await runCliAsMain(tmp, ['init', '--auto', '--tools', 'agents']);
+    assert.strictEqual(init.exitCode, 0, init.output);
+    const work = path.join(tmp, '.work');
+    fs.writeFileSync(path.join(work, 'ROADMAP.md'), '# Roadmap\n\n- [ ] **Phase 1: First**\n');
+    fs.writeFileSync(path.join(work, 'state.json'), '{"current_state":"plan"}\n');
+    git(tmp, ['init', '-b', 'main']);
+    git(tmp, ['add', '-A']);
+    git(tmp, ['add', '-f', '.work/ROADMAP.md', '.work/state.json']);
+    git(tmp, ['-c', 'user.name=Fixture', '-c', 'user.email=fixture', 'commit', '-m', 'initial']);
+    return work;
+  }
+
   test('dirty tracked file while behind upstream -> blocked_by names the risk', async () => {
     const init = await runCliAsMain(tmp, ['init', '--auto', '--tools', 'agents']);
     assert.strictEqual(init.exitCode, 0, init.output);
@@ -88,6 +101,50 @@ describe('next --json consumes control-map blockers', () => {
       );
     });
   }
+
+  test('stale checkout refuses scaffold and lifecycle-transition before writing', async () => {
+    const work = await initTrackedWorkspace();
+    advanceUpstream('other.txt');
+    fs.appendFileSync(path.join(work, 'ROADMAP.md'), '\nLocal edit\n');
+
+    const phasesDir = path.join(work, 'phases');
+    if (fs.existsSync(phasesDir)) fs.rmdirSync(phasesDir);
+    const scaffold = await runCliAsMain(tmp, ['scaffold', 'phase', '1', 'first']);
+    const phaseDir = path.join(phasesDir, '01-first');
+    const phasesCreated = fs.existsSync(phasesDir);
+    const phaseCreated = fs.existsSync(phaseDir);
+
+    fs.mkdirSync(phaseDir, { recursive: true });
+    fs.writeFileSync(path.join(phaseDir, '01-PLAN.md'), '# Phase 1 Plan\n\n## Goal\n- \n\n## Tasks\n- [ ] \n');
+    const statePath = path.join(work, 'state.json');
+    const before = fs.readFileSync(statePath);
+    const transition = await runCliAsMain(tmp, [
+      'lifecycle-transition', 'plan', '--plan', '.work/phases/01-first/01-PLAN.md', '--authority', 'workflow', '--json',
+    ]);
+    const { status, error_code, changed } = JSON.parse(transition.output);
+    const code = 'canonical_dirty_behind_upstream';
+    assert.deepStrictEqual({
+      scaffoldExitCode: scaffold.exitCode,
+      scaffoldNamesRisk: scaffold.stderr.includes(code),
+      phasesCreated,
+      phaseCreated,
+      transitionExitCode: transition.exitCode,
+      status,
+      error_code,
+      changed,
+      stateUnchanged: fs.readFileSync(statePath).equals(before),
+    }, {
+      scaffoldExitCode: 1,
+      scaffoldNamesRisk: true,
+      phasesCreated: false,
+      phaseCreated: false,
+      transitionExitCode: 1,
+      status: 'error',
+      error_code: code,
+      changed: false,
+      stateUnchanged: true,
+    });
+  });
 
   test('many worktrees and dense discovery preserve checkpoint readback and malformed resume refusal', async () => {
     git(tmp, ['init', '-b', 'main']);

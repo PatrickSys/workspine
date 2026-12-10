@@ -878,3 +878,8 @@ export function buildControlMap({
     interventions: buildInterventions(risks),
   };
 }
+
+export function findStaleCheckoutRisk({ workspaceRoot, planningDir, controlMapReport = null }) {
+  const map = controlMapReport || buildControlMap({ workspaceRoot, planningDir });
+  return map.risks.find((risk) => risk.code === 'canonical_dirty_behind_upstream') || null;
+}
