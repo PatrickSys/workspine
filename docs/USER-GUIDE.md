@@ -391,6 +391,12 @@ Other CLI commands that remain available outside the first-run path:
 | `workspine verify <N>` | Run phase artifact and browser-proof closure checks for phase N; exits nonzero when verification is blocked |
 | `workspine scaffold phase <N> [name]` | Create a new phase plan file |
 
+The stale-checkout block (`canonical_dirty_behind_upstream`) requires tracked changes and a positive behind count from `git status`
+against the local remote-tracking ref. Workspine never fetches, so that count is only as fresh as the last `git fetch`.
+Untracked-only changes while behind stay warnings. A dirty checkout with tracked changes and a detached HEAD, no upstream,
+or an upstream that looks current is reported as `canonical_upstream_unverified`.
+`scaffold` and `lifecycle-transition` refuse with the same block as `lifecycle-preflight`.
+
 ### Continuity Commands
 
 `work-pause` writes a checkpoint to `.work/.continue-here.md`. `node .work/bin/gsdd.mjs next` reads that checkpoint together with `.work/` and repo truth, and returns a structured read-only packet. The checkpoint is context beneath PLAN/SPEC/lifecycle/Git truth, so artifact state wins when the two disagree.

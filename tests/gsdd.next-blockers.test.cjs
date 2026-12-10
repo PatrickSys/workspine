@@ -25,7 +25,7 @@ describe('next --json consumes control-map blockers', () => {
     if (clone) fs.rmSync(clone, { recursive: true, force: true });
   });
 
-  function advanceUpstream(remoteFile) {
+  function advanceUpstream(remoteFile, { fetch = true } = {}) {
     remote = fs.mkdtempSync(path.join(os.tmpdir(), 'gsdd-next-remote-'));
     git(remote, ['init', '--bare', '-b', 'main', '.']);
     git(tmp, ['remote', 'add', 'origin', remote]);
@@ -38,7 +38,7 @@ describe('next --json consumes control-map blockers', () => {
     git(clone, ['add', remoteFile]);
     git(clone, ['commit', '-m', 'remote change']);
     git(clone, ['push']);
-    git(tmp, ['fetch', 'origin']);
+    if (fetch) git(tmp, ['fetch', 'origin']);
   }
 
   async function initTrackedWorkspace() {
@@ -145,6 +145,41 @@ describe('next --json consumes control-map blockers', () => {
       stateUnchanged: true,
     });
   });
+
+  for (const [reason, severity] of [
+    ['detached_head', 'warn'],
+    ['no_upstream', 'warn'],
+    ['last_fetch_only', 'info'],
+  ]) {
+    test(`unknown upstream freshness is reported, not blocked (${reason})`, async () => {
+      const work = await initTrackedWorkspace();
+      advanceUpstream('other.txt', { fetch: reason !== 'last_fetch_only' });
+      const { pathToFileURL } = require('node:url');
+      const { buildControlMap } = await import(pathToFileURL(path.join(__dirname, '..', 'bin', 'lib', 'control-map.mjs')).href);
+      const code = 'canonical_upstream_unverified';
+      if (reason === 'detached_head') git(tmp, ['checkout', '--detach']);
+      if (reason === 'no_upstream') {
+        git(tmp, ['branch', '--unset-upstream']);
+        const clean = buildControlMap({ workspaceRoot: tmp, planningDir: work });
+        assert.ok(!clean.risks.some((risk) => risk.code === code));
+      }
+      fs.appendFileSync(path.join(work, 'ROADMAP.md'), '\nLocal edit\n');
+
+      const map = buildControlMap({ workspaceRoot: tmp, planningDir: work });
+      const freshnessRisks = map.risks.filter((risk) => risk.code === code);
+      const preflight = await runCliAsMain(tmp, ['lifecycle-preflight', 'plan', '1', '--json']);
+      const { allowed, warnings } = JSON.parse(preflight.output);
+      assert.deepStrictEqual({
+        risks: freshnessRisks.map((risk) => ({ reason: risk.reason, severity: risk.severity })),
+        allowed,
+        warnsAboutFreshness: warnings.some((warning) => warning.code === code),
+      }, {
+        risks: [{ reason, severity }],
+        allowed: true,
+        warnsAboutFreshness: true,
+      });
+    });
+  }
 
   test('many worktrees and dense discovery preserve checkpoint readback and malformed resume refusal', async () => {
     git(tmp, ['init', '-b', 'main']);
