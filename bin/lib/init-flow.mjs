@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, readdirSync, unlinkSync, writeFileSync, cpSync } from 'fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, readdirSync, statSync, unlinkSync, writeFileSync, cpSync } from 'fs';
 import { dirname, join, isAbsolute, relative, resolve, sep } from 'path';
 import {
   buildPlanningCliHelperEntries,
@@ -302,8 +302,15 @@ export function createCmdInit(ctx) {
 
     if (briefFlag.value) {
       briefSource = isAbsolute(briefFlag.value) ? briefFlag.value : join(initCtx.cwd, briefFlag.value);
-      if (!existsSync(briefSource)) {
+      const briefStat = statSync(briefSource, { throwIfNoEntry: false });
+      if (!briefStat) {
         console.error(`ERROR: Brief file not found: ${briefFlag.value}`);
+        process.exitCode = 1;
+        return;
+      }
+      if (!briefStat.isFile()) {
+        const directoryDetail = briefStat.isDirectory() ? ', not a directory' : '';
+        console.error(`ERROR: Refusing --brief ${briefFlag.value}: it must be a regular file${directoryDetail}. Nothing was moved or written.`);
         process.exitCode = 1;
         return;
       }

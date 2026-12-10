@@ -269,6 +269,7 @@ describe('gsdd setup facade', () => {
   test('migration refuses destination type conflicts before moving state', async () => {
     const setup = ['setup', '--migrate', '--yes'];
     const init = ['init', '--migrate', '--auto', '--tools', 'agents'];
+    const regularFileMessage = /Refusing --brief .*must be a regular file/;
     const cases = [
       { target: '.planning/phases', type: 'file' },
       { target: '.planning/research', type: 'file' },
@@ -277,9 +278,11 @@ describe('gsdd setup facade', () => {
       { target: 'goal.md', type: 'junction' },
       { target: '.planning/PROJECT_BRIEF.md', type: 'directory', brief: 'brief.md' },
       { target: '.planning/idea.md', type: 'brief-source', brief: '.planning/idea.md' },
+      { target: '.planning', type: 'brief-tree', brief: '.planning', message: regularFileMessage },
+      { target: 'docs', type: 'brief-directory', brief: 'docs', message: regularFileMessage },
     ];
 
-    for (const { target, type, brief } of cases) {
+    for (const { target, type, brief, message = /Legacy state migration failed: Refusing migration:/ } of cases) {
       const commands = brief ? [[...init, '--brief', brief]] : [setup, init];
       for (const args of commands) {
         const root = path.join(tmpDir, `${path.basename(target)}-${args[0]}`);
@@ -294,13 +297,14 @@ describe('gsdd setup facade', () => {
           fs.mkdirSync(outside);
           fs.symlinkSync(outside, conflict, 'junction');
         }
-        if (brief) writeFile(path.join(root, brief), '# Project brief\n');
+        if (type === 'brief-directory') writeFile(path.join(conflict, 'brief.md'), '# Project brief\n');
+        else if (brief && type !== 'brief-tree') writeFile(path.join(root, brief), '# Project brief\n');
         const before = snapshotTree(root);
 
         for (let attempt = 0; attempt < 2; attempt += 1) {
           const result = await runCliAsMain(root, args);
           assert.strictEqual(result.exitCode, 1, result.output);
-          assert.match(result.output, /Legacy state migration failed: Refusing migration:/);
+          assert.match(result.output, message);
           assert.ok(result.output.includes(target), result.output);
           assert.ok(fs.existsSync(legacy), 'failed preflight must leave .planning in place');
           assert.strictEqual(fs.existsSync(path.join(root, '.work')), false);

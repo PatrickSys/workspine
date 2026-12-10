@@ -2346,6 +2346,31 @@ describe('gsdd init and update', () => {
       assert.ok(!fs.existsSync(path.join(tmpDir, '.planning', 'config.json')));
     });
 
+    test('--brief with a directory sets exitCode 1 and writes nothing', async () => {
+      const previousExitCode = process.exitCode;
+      const previousError = console.error;
+      let errorOutput = '';
+      console.error = (...parts) => { errorOutput += parts.join(' '); };
+
+      const restoreStdin = setNonInteractiveStdin();
+      try {
+        const docs = path.join(tmpDir, 'docs');
+        fs.mkdirSync(docs);
+        fs.writeFileSync(path.join(docs, 'brief.md'), '# Project brief\n');
+
+        const gsdd = await loadGsdd(tmpDir);
+        await gsdd.cmdInit('--auto', '--tools', 'claude', '--brief', 'docs');
+        assert.strictEqual(process.exitCode, 1);
+        assert.match(errorOutput, /must be a regular file/);
+        assert.strictEqual(fs.existsSync(path.join(tmpDir, '.work')), false);
+        assert.strictEqual(fs.existsSync(path.join(tmpDir, '.gitignore')), false);
+      } finally {
+        restoreStdin();
+        console.error = previousError;
+        process.exitCode = previousExitCode;
+      }
+    });
+
     test('--brief followed by another flag sets exitCode 1 and does not write config', async () => {
       const previousExitCode = process.exitCode;
       const previousError = console.error;
