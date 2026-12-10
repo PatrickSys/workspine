@@ -2,6 +2,7 @@ import { createHash } from 'crypto';
 import { lstatSync, readFileSync, readdirSync, renameSync } from 'fs';
 import { join, relative } from 'path';
 import { writeFileAtomic } from './atomic-write.mjs';
+import { readManifest } from './manifest.mjs';
 import { LEGACY_SIGNATURE, resolveStateDir } from './state-dir.mjs';
 
 function normalizedRelative(root, filePath) {
@@ -42,6 +43,25 @@ export function digestLegacyTree(legacyDir) {
     sha256: createHash('sha256').update(digestInput).digest('hex'),
     entries,
   };
+}
+
+export function hasUnfinishedMigration(workDir) {
+  const receiptPath = join(workDir, 'migration-receipt.json');
+  try {
+    const receiptStat = lstatSync(receiptPath, { throwIfNoEntry: false });
+    if (!receiptStat) return false;
+    if (!receiptStat.isFile()) return true;
+
+    const migratedAt = JSON.parse(readFileSync(receiptPath, 'utf8'))?.migrated_at;
+    const generatedAt = readManifest(workDir)?.generatedAt;
+    if (typeof migratedAt !== 'string' || typeof generatedAt !== 'string') return true;
+
+    const migrated = Date.parse(migratedAt);
+    const generated = Date.parse(generatedAt);
+    return Number.isNaN(migrated) || Number.isNaN(generated) || generated < migrated;
+  } catch {
+    return true;
+  }
 }
 
 export function migrateLegacyState(root, {

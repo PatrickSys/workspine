@@ -310,6 +310,45 @@ describe('gsdd setup facade', () => {
     }
   });
 
+  test('setup refuses to report success after an unfinished migration', async () => {
+    const receipt = {
+      schema_version: 1,
+      signature: 'S2-config-v1',
+      source: '.planning',
+      destination: '.work',
+      detected_init_version: 'v1.1',
+      pre_migration_entry_count: 1,
+      pre_migration_tree_sha256: '0'.repeat(64),
+      migrated_at: '2026-01-02T00:00:00.000Z',
+      method: 'same-parent-rename',
+    };
+    for (const [label, manifest] of [
+      ['no-manifest', null],
+      ['stale-manifest', { generatedAt: '2026-01-01T00:00:00.000Z' }],
+    ]) {
+      const root = path.join(tmpDir, label);
+      const work = path.join(root, '.work');
+      writeFile(path.join(work, 'config.json'), JSON.stringify({ initVersion: 'v1.1' }));
+      writeFile(path.join(work, 'migration-receipt.json'), JSON.stringify(receipt));
+      if (manifest) writeFile(path.join(work, 'generation-manifest.json'), JSON.stringify(manifest));
+      const before = snapshotTree(root);
+
+      const result = await runCliAsMain(root, ['setup', '--yes']);
+      assert.strictEqual(result.exitCode, 1, result.output);
+      assert.match(result.output, /did not finish/);
+      assert.doesNotMatch(result.output, /state already exists/);
+      assert.deepStrictEqual(snapshotTree(root), before);
+    }
+
+    const root = path.join(tmpDir, 'completed-migration');
+    writeFile(path.join(root, '.planning', 'config.json'), JSON.stringify({ initVersion: 'v1.1' }));
+    const migrated = await runCliAsMain(root, ['setup', '--migrate', '--yes']);
+    assert.strictEqual(migrated.exitCode, 0, migrated.output);
+    const repeat = await runCliAsMain(root, ['setup', '--yes']);
+    assert.strictEqual(repeat.exitCode, 0, repeat.output);
+    assert.match(repeat.output, /state already exists/);
+  });
+
   test('bare interactive setup defaults to this repo and recommended portable skills with one consent', async () => {
     let consentPrompts = 0;
     const result = await runPromptedSetup(tmpDir, [], {

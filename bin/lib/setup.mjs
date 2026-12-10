@@ -7,6 +7,7 @@ import { promptConfirm, promptMultiSelect } from './init-prompts.mjs';
 import { parseFlagValue } from './cli-utils.mjs';
 import { GLOBAL_AGENT_OPTIONS, validateCommandShape } from './init-runtime.mjs';
 import { resolveStateDir, stateAuthorityGate } from './state-dir.mjs';
+import { hasUnfinishedMigration } from './state-migration.mjs';
 import { buildDefaultConfig } from './config.mjs';
 
 const PROJECT_AGENTS = new Set(['claude', 'opencode', 'codex', 'generic']);
@@ -158,6 +159,9 @@ export function createCmdSetup(ctx) {
     const root = rootInfo.root;
     const state = resolveStateDir(root);
     if (state.status === 'current') {
+      if (hasUnfinishedMigration(state.dir)) {
+        return fail('A previous migration to .work/ did not finish (migration receipt present, no generation manifest written after it). No files were written. Run `npx -y workspine health` to inspect the state before retrying.');
+      }
       console.log(`Workspine state already exists at ${root}. No files were written. Run \`npx -y workspine update\` to refresh generated surfaces or \`npx -y workspine health\` to inspect it.`);
       return;
     }
