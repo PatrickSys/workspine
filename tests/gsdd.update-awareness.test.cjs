@@ -673,7 +673,7 @@ describe('bounded update awareness', () => {
     const rows = {
       init: ['--tools'], install: ['--tools'], health: ['--json'], update: ['--dry'], help: [],
       models: ['show'], rigor: ['show'], 'file-op': ['unknown'], 'lifecycle-preflight': [],
-      next: ['--json'], verify: ['999999'], 'phase-status': ['not-a-phase', 'done'], scaffold: ['phase', 'not-a-phase'], 'find-phase': [],
+      next: ['--json'], verify: ['999999'], 'phase-status': ['not-a-phase', 'done'], scaffold: ['phase', '3'], 'find-phase': [],
       journey: ['--json'], remember: ['candidate'], decisions: [], 'git-identity': [],
     };
     for (const [command, args] of Object.entries(rows)) {

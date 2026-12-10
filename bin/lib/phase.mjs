@@ -5,7 +5,7 @@
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync, statSync, lstatSync, realpathSync } from 'fs';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'path';
-import { output } from './cli-utils.mjs';
+import { output, scaffoldArgumentError } from './cli-utils.mjs';
 import {
   activeRoadmapLines,
   evaluateLifecycleState,
@@ -32,8 +32,6 @@ const PHASE_STATUS_MARKERS = {
 
 const PHASE_MARKER_RE = '(\\[[ x]\\]|\\[-\\]|â¬œ|ðŸ"„|âœ…|⬜|🔄|✅)';
 const PHASE_TOKEN_RE = '(\\d+(?:\\.\\d+)*[a-z]?)';
-const SCAFFOLD_PHASE_NUMBER_RE = new RegExp(`^${PHASE_TOKEN_RE}$`, 'i');
-const UNSAFE_PHASE_NAME_RE = /[<>:"/\\|?*\u0000-\u001f]/;
 const PHASE_OVERVIEW_QUALIFIER_RE = '(?:\\s+\\([^()\\r\\n]{1,80}\\))?';
 const PHASE_LINE_RE = new RegExp(
   `^\\s*[-*]\\s*${PHASE_MARKER_RE}\\s*\\*\\*Phase\\s+${PHASE_TOKEN_RE}${PHASE_OVERVIEW_QUALIFIER_RE}:\\s*(.+?)\\*\\*`,
@@ -1545,12 +1543,9 @@ export function cmdScaffold(...args) {
     process.exitCode = 1; return;
   }
   // Both values become one directory name under phases/, so neither may carry a path segment.
-  if (!SCAFFOLD_PHASE_NUMBER_RE.test(phaseNum)) {
-    console.error(`Invalid phase number: ${phaseNum}. Use digits with optional .N segments and an optional letter suffix, for example 3, 3.1 or 9a.`);
-    process.exitCode = 1; return;
-  }
-  if (UNSAFE_PHASE_NAME_RE.test(phaseName)) {
-    console.error(`Invalid phase name: ${phaseName}. A phase name cannot contain / \\ < > : " | ? * or control characters.`);
+  const argumentError = scaffoldArgumentError(phaseNum, phaseName);
+  if (argumentError) {
+    console.error(argumentError);
     process.exitCode = 1; return;
   }
   mkdirSync(planningDir, { recursive: true });

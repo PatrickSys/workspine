@@ -319,6 +319,43 @@ describe('Phase 18 deterministic CLI mechanics', () => {
     }
   });
 
+  test('scaffold phase refusal with default settings writes nothing and makes no update check', async () => {
+    const savedWorkspine = process.env.WORKSPINE_UPDATE_AWARENESS;
+    const savedGsdd = process.env.GSDD_UPDATE_AWARENESS;
+    const savedFetch = globalThis.fetch;
+    let fetchCalls = 0;
+    delete process.env.WORKSPINE_UPDATE_AWARENESS;
+    delete process.env.GSDD_UPDATE_AWARENESS;
+    globalThis.fetch = async () => {
+      fetchCalls += 1;
+      throw new Error('a refused scaffold must not reach the registry');
+    };
+    try {
+      const before = snapshotTree(tmpDir);
+      for (const [args, message] of [
+        [['scaffold', 'phase', 'abc'], /Invalid phase number: abc/],
+        [['scaffold', 'phase', '3', 'a:b'], /Invalid phase name: a:b/],
+      ]) {
+        const result = await runCliAsMain(tmpDir, args);
+        assert.strictEqual(result.exitCode, 1, `${args.join(' ')}: ${result.output}`);
+        assert.match(result.output, message);
+        assert.strictEqual(fetchCalls, 0, `${args.join(' ')} must not fetch the registry`);
+        assert.deepStrictEqual(snapshotTree(tmpDir), before, `${args.join(' ')} must not write files`);
+        assert.strictEqual(
+          fs.existsSync(path.join(tmpDir, '.work', '.local', 'update-awareness.json')),
+          false,
+          `${args.join(' ')} must not write the update-awareness cache`,
+        );
+      }
+    } finally {
+      if (savedWorkspine === undefined) delete process.env.WORKSPINE_UPDATE_AWARENESS;
+      else process.env.WORKSPINE_UPDATE_AWARENESS = savedWorkspine;
+      if (savedGsdd === undefined) delete process.env.GSDD_UPDATE_AWARENESS;
+      else process.env.GSDD_UPDATE_AWARENESS = savedGsdd;
+      globalThis.fetch = savedFetch;
+    }
+  });
+
   test('file-op remains an explicit repair primitive across a legacy root', async () => {
     const legacyDir = path.join(tmpDir, '.planning');
     fs.mkdirSync(legacyDir);
