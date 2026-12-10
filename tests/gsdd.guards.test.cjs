@@ -4366,8 +4366,8 @@ describe('G43 - Release Packaging Audit', () => {
       'smoke.yml must assert source tests are absent from the installed package. FIX: Check the installed package, not the checkout.');
     assert.match(smokeWorkflow, /pkg\.scripts\?\.test \|\| pkg\.scripts\?\.\['test:gsdd'\]/,
       'smoke.yml must reject source-only test scripts in the installed package metadata. FIX: Inspect installed package.json.');
-    assert.match(smokeWorkflow, /node_modules\/.bin\/gsdd help/,
-      'smoke.yml must run gsdd help from the disposable installed package. FIX: Execute the installed binary.');
+    assert.match(smokeWorkflow, /node_modules\/.bin\/workspine help/,
+      'smoke.yml must run workspine help from the disposable installed package. FIX: Execute the installed binary.');
   });
 });
 
