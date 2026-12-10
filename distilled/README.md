@@ -33,7 +33,7 @@ Workspine is a small set of workflow sources plus the `workspine` CLI that:
 
 It gives serious AI-assisted work one durable, repo-native workflow for planning, checking, execution, verification, and handoff — plain files, no hosted service.
 
-The public command and npm package are `workspine`, the workflows are `work-*`, and the workspace is `.work/`. The `gsdd` binary alias remains a compatibility surface throughout the `0.35.x` line and is removed in the next minor release. Legacy `.planning/` workspaces are migration/diagnostic input only; active lifecycle work resolves to `.work/`.
+The public command and npm package are `workspine`, the workflows are `work-*`, and the workspace is `.work/`. The `gsdd` binary alias remains a compatibility surface throughout the `0.35.x` line and is removed in 0.36. Legacy `.planning/` workspaces are migration/diagnostic input only; active lifecycle work resolves to `.work/`.
 
 Workspine began as a fork of Get Shit Done, whose long-horizon workflow proved the problem was real. Since the fork, upstream GSD has continued evolving into a broad multi-runtime framework. Workspine took a different path: a smaller repo-native tool with fewer public workflows, generated runtime surfaces from a portable core, proof required before closing work, and decisions that keep their why.
 

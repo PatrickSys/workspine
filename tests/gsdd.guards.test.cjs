@@ -3787,8 +3787,8 @@ describe('G37 - Launch Surface Consistency', () => {
       }
       assert.match(content, /keep working|retained/i,
         `${label} must say why the gsdd names stayed. FIX: Explain that the old names are kept so existing installs keep working.`);
-      assert.match(content, /`gsdd`[^`]{0,160}removed at the next minor|removed at the next minor[^`]{0,160}`gsdd`/i,
-        `${label} must record that the gsdd binary alias is removed at the next minor. FIX: Add the deprecation note next to the retained-names explanation.`);
+      assert.match(content, /`gsdd`[^`]{0,160}removed (?:at the next minor|in 0\.36)|removed (?:at the next minor|in 0\.36)[^`]{0,160}`gsdd`/i,
+        `${label} must record that the gsdd binary alias is removed in 0.36. FIX: Add the deprecation note next to the retained-names explanation.`);
     }
     assert.match(distilledReadme, /began as a fork of.*Get Shit Done/i,
       'distilled/README.md must keep the same brief appreciative lineage note. FIX: Mirror the concise lineage note in the distilled public surface.');

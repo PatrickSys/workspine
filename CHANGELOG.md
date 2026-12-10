@@ -4,7 +4,7 @@ Every release listed below, up to and including 0.32.0, was published to npm as
 `gsdd-cli`. From the next release the npm package name is `workspine`. It still
 installs the `gsdd` command as a transitional alias next to the new `workspine`
 command so existing installs keep working; that alias remains through 0.35 and
-is removed at the next minor release, 0.36. The workspace directory stays `.work/` and the entrypoint stays
+is removed in 0.36. The workspace directory stays `.work/` and the entrypoint stays
 `bin/gsdd.mjs`. The workflow command IDs moved off the `gsdd-` prefix to `work-`
 (`work-plan`, `work-execute`, `work-verify`, and the rest).
 
