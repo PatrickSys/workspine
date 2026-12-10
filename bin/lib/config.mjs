@@ -594,6 +594,10 @@ function cmdRigorShow(cwd) {
   const base = config.rigorProfile ?? 'medium';
   const requested = [base, ...Object.values(config.rigorOverrides ?? {})];
   const usesMaxCompatibility = requested.includes('max');
+  // The top-level summary describes the project level only: it must not borrow
+  // the plan step's effective level, which honors rigorOverrides.plan and would
+  // contradict requested_level whenever only the plan step is overridden.
+  const baseEffective = effectiveRigorLevel({ rigorProfile: base }, 'plan');
   const effective = {
     plan: effectiveRigorLevel(config, 'plan'),
     execute: effectiveRigorLevel(config, 'execute'),
@@ -614,13 +618,13 @@ function cmdRigorShow(cwd) {
     // Snake-case fields are the portable receipt vocabulary; the existing
     // fields remain for compatibility with current callers.
     requested_level: base,
-    effective_level: effective.plan,
+    effective_level: baseEffective,
     effective_levels: effective,
     effective,
     steps,
     workflow: activeWorkflow(config, base),
     deprecatedNoOps: deprecatedRigorNoOps(config),
-    policy: rigorPolicy(base, effective.plan),
+    policy: rigorPolicy(base, baseEffective),
     compatibility: usesMaxCompatibility
       ? { max: 'Accepted for compatibility; it uses the current high rigor gates.' }
       : undefined,
