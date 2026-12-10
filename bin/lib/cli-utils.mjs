@@ -26,3 +26,19 @@ export function parseAutoFlag(flagArgs) {
 export function output(data) {
   console.log(JSON.stringify(data, null, 2));
 }
+
+// The scaffold phase number and name become one directory name under phases/, so neither may carry
+// a path segment. The pre-write guard and cmdScaffold share this one definition, so a refused
+// scaffold is refused before the update-awareness check can fetch from the registry or write its cache.
+const SCAFFOLD_PHASE_NUMBER_RE = /^\d+(?:\.\d+)*[a-z]?$/i;
+const UNSAFE_PHASE_NAME_RE = /[<>:"/\\|?*\u0000-\u001f]/;
+
+export function scaffoldArgumentError(phaseNumber, phaseName = 'phase') {
+  if (!SCAFFOLD_PHASE_NUMBER_RE.test(phaseNumber)) {
+    return `Invalid phase number: ${phaseNumber}. Use digits with optional .N segments and an optional letter suffix, for example 3, 3.1 or 9a.`;
+  }
+  if (UNSAFE_PHASE_NAME_RE.test(phaseName)) {
+    return `Invalid phase name: ${phaseName}. A phase name cannot contain / \\ < > : " | ? * or control characters.`;
+  }
+  return null;
+}

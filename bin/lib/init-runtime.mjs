@@ -1,4 +1,5 @@
 import { WORKFLOWS, workflowId } from './workflows.mjs';
+import { scaffoldArgumentError } from './cli-utils.mjs';
 
 const RUNTIME_OPTIONS = [
   {
@@ -470,8 +471,12 @@ export function validateCommandShape(command, commandArgs = []) {
   if (['setup', 'init', 'update', 'install', 'health'].includes(command) && positionals.length !== 0) {
     return shapeError(command, usage);
   }
-  if (command === 'scaffold' && (positionals.length < 2 || positionals.length > 3 || positionals[0] !== 'phase')) {
-    return shapeError(command, usage);
+  if (command === 'scaffold') {
+    if (positionals.length < 2 || positionals.length > 3 || positionals[0] !== 'phase') {
+      return shapeError(command, usage);
+    }
+    const scaffoldError = scaffoldArgumentError(positionals[1], positionals[2] ?? 'phase');
+    if (scaffoldError) return scaffoldError;
   }
   if (command === 'file-op') {
     const [operation, ...rest] = positionals;
