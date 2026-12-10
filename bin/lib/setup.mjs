@@ -7,7 +7,6 @@ import { promptConfirm, promptMultiSelect } from './init-prompts.mjs';
 import { parseFlagValue } from './cli-utils.mjs';
 import { GLOBAL_AGENT_OPTIONS, validateCommandShape } from './init-runtime.mjs';
 import { resolveStateDir, stateAuthorityGate } from './state-dir.mjs';
-import { migrateLegacyState } from './state-migration.mjs';
 import { buildDefaultConfig } from './config.mjs';
 
 const PROJECT_AGENTS = new Set(['claude', 'opencode', 'codex', 'generic']);
@@ -199,16 +198,11 @@ export function createCmdSetup(ctx) {
     // selected workspace differs. Pre-setting cwd=root would make that rebind
     // look unnecessary while retaining adapter closures for the invocation cwd.
     const initCtx = { ...ctx, initPromptApi };
-    if (migrate) {
-      try {
-        migrateLegacyState(root);
-      } catch (error) {
-        return fail(`Legacy state migration failed: ${error.message}`);
-      }
-    }
     // Setup owns consent and explicit scope/target flags; init-flow owns the established filesystem
     // preflight and generation transaction. Supplying targets avoids reopening its runtime wizard.
-    return createCmdInit(initCtx)('--tools', tools.join(','), '--workspace-root', root, '--invoked-as', 'setup');
+    const initArgs = ['--tools', tools.join(','), '--workspace-root', root, '--invoked-as', 'setup'];
+    if (migrate) initArgs.push('--migrate');
+    return createCmdInit(initCtx)(...initArgs);
   };
 }
 
