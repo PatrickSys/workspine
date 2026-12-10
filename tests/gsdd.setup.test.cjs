@@ -223,6 +223,27 @@ describe('gsdd setup facade', () => {
     assert.ok(!fs.existsSync(path.join(tmpDir, '.planning')));
   });
 
+  test('migration preflight preserves unowned legacy template bytes across retries', async () => {
+    const legacy = path.join(tmpDir, '.planning');
+    writeFile(path.join(legacy, 'config.json'), JSON.stringify({ initVersion: 'v1.1' }));
+    writeFile(path.join(legacy, 'templates', 'spec.md'), '# Keep the existing template\n');
+    writeFile(path.join(legacy, 'consumer.bin'), Buffer.from([0, 1, 13, 10, 255]));
+    writeFile(path.join(legacy, 'generation-manifest.json'), JSON.stringify({
+      templates: { delegates: {}, research: {}, codebase: {}, brownfieldChange: {}, root: {} },
+      roles: {},
+    }));
+    const before = snapshotTree(tmpDir);
+
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const result = await runCliAsMain(tmpDir, ['setup', '--migrate', '--yes']);
+      assert.strictEqual(result.exitCode, 1, result.output);
+      assert.match(result.output, /generation manifest ownership is missing or corrupt|not manifest-owned/);
+      assert.ok(fs.existsSync(legacy), 'failed preflight must leave .planning in place');
+      assert.strictEqual(fs.existsSync(path.join(tmpDir, '.work')), false);
+      assert.deepStrictEqual(snapshotTree(tmpDir), before, 'refusal and retry must preserve every path and byte');
+    }
+  });
+
   test('bare interactive setup defaults to this repo and recommended portable skills with one consent', async () => {
     let consentPrompts = 0;
     const result = await runPromptedSetup(tmpDir, [], {
