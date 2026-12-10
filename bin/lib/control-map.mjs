@@ -701,7 +701,7 @@ function buildRisks({ canonical, worktrees, annotations, rawAnnotations, runtime
     risk.fix_hint = fixHintForRisk(risk);
     risks.push(risk);
   }
-  if (canonicalDirty.tracked > 0 && (canonical.ahead_behind?.behind || 0) > 0) {
+  if (canonical.dirty.counts.tracked > 0 && (canonical.ahead_behind?.behind || 0) > 0) {
     const risk = {
       code: 'canonical_dirty_behind_upstream',
       severity: 'block',
