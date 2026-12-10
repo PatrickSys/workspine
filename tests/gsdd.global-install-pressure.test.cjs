@@ -1279,7 +1279,8 @@ describe('global install pressure loop', () => {
         const update = await runCliAsMain(repoDir, ['update', '-g']);
         assert.strictEqual(update.exitCode, 0, update.output);
         assert.match(update.output, /opencode:/);
-        assert.doesNotMatch(update.output, /codex|copilot/);
+        const updatedRuntimes = Array.from(update.output.matchAll(/^  - ([a-z]+):/gm), ([, runtime]) => runtime);
+        assert.deepStrictEqual(updatedRuntimes, ['opencode']);
         assert.deepStrictEqual(snapshotTree(repoDir), beforeUpdateRepo, 'global update must not touch the invoking repo');
         assert.deepStrictEqual(snapshotTree(path.join(homeDir, '.codex')), beforeUpdateCodex, 'OpenCode-only update must not write Codex home');
         assert.deepStrictEqual(snapshotTree(path.join(homeDir, '.copilot')), beforeUpdateCopilot, 'OpenCode-only update must not write Copilot home');
@@ -1290,9 +1291,10 @@ describe('global install pressure loop', () => {
         assert.strictEqual(health.exitCode, 0, health.output);
         const report = JSON.parse(health.output);
         assert.strictEqual(report.status, 'healthy');
-        const healthMessages = [...report.errors, ...report.warnings, ...report.info].map((entry) => entry.message).join('\n');
-        assert.match(healthMessages, /opencode/);
-        assert.doesNotMatch(healthMessages, /codex|copilot/);
+        const healthMessages = [...report.errors, ...report.warnings, ...report.info].map((entry) => entry.message);
+        assert.match(healthMessages.join('\n'), /opencode/);
+        const checkedRuntimes = healthMessages.map((message) => message.split(':', 1)[0]);
+        assert.deepStrictEqual(checkedRuntimes, ['opencode']);
         assert.deepStrictEqual(snapshotTree(homeDir), beforeHealthHome, 'global health must be read-only');
         assert.deepStrictEqual(snapshotTree(repoDir), beforeHealthRepo, 'global health must not touch the invoking repo');
         assert.ok(!fs.existsSync(path.join(homeDir, '.codex')), 'OpenCode-only global update must not create Codex home');

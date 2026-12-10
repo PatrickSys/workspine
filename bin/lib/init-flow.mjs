@@ -322,6 +322,7 @@ export function createCmdInit(ctx) {
           manifest: readManifest(state.legacyDir),
           stateDirName: initCtx.stateDirName,
         });
+        preflightPlanningCliHelpersReadOnly({ ...initCtx, planningDir: state.legacyDir });
         migrateLegacyState(initCtx.cwd);
       } catch (error) {
         console.error(`ERROR: Legacy state migration failed: ${error.message}`);
