@@ -276,6 +276,7 @@ describe('gsdd setup facade', () => {
       { target: '.planning/state.json', type: 'directory' },
       { target: 'goal.md', type: 'junction' },
       { target: '.planning/PROJECT_BRIEF.md', type: 'directory', brief: 'brief.md' },
+      { target: '.planning/idea.md', type: 'brief-source', brief: '.planning/idea.md' },
     ];
 
     for (const { target, type, brief } of cases) {

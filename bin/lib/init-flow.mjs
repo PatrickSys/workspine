@@ -139,6 +139,12 @@ function preflightMigrationWriteTargets({ cwd, planningDir, briefSource }) {
   const directories = new Set(['phases', 'research', 'templates', 'templates/roles', 'bin', ...WORK_STRUCTURE_DIRECTORIES]);
   const files = ['config.json', 'generation-manifest.json', 'migration-receipt.json', ...WORK_STRUCTURE_FILES];
   if (briefSource) files.push('PROJECT_BRIEF.md');
+  // The brief is copied after the rename, so a source inside the moved tree would be gone by then.
+  if (briefSource && pathIsStrictlyInside(realpathSync(planningDir), realpathSync(briefSource))) {
+    const displayBrief = relative(cwd, briefSource).split(sep).join('/');
+    const displayPlanning = relative(cwd, planningDir).split(sep).join('/');
+    throw new Error(`Refusing migration: --brief ${displayBrief} is inside ${displayPlanning}/, which the migration moves. Move the brief outside ${displayPlanning}/ and retry; nothing was moved.`);
+  }
 
   const targets = [
     ...Array.from(directories, (path) => ({ path: join(planningDir, path), directory: true })),
