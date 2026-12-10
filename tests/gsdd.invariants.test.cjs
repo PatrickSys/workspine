@@ -2182,8 +2182,8 @@ describe('G34e - Phase 24 Public Naming Invariants', () => {
       'package.json name must be workspine. FIX: Publish the package under the public product name.');
     assert.strictEqual(pkg.bin.workspine, 'bin/gsdd.mjs',
       'package.json bin.workspine must be bin/gsdd.mjs. FIX: Keep the workspine command contract stable.');
-    assert.strictEqual(pkg.bin.gsdd, 'bin/gsdd.mjs',
-      'package.json bin.gsdd must remain bin/gsdd.mjs. FIX: Keep the retained command contract stable.');
+    assert.strictEqual(pkg.bin.gsdd, undefined,
+      'package.json must not ship the gsdd alias in 0.36. FIX: Keep the 0.36 command contract stable.');
     // That README.md and the user guide name the retained legacy package / gsdd / .work/
     // and explain why is checked once, in gsdd.guards.test.cjs (G37).
     assert.match(distilledReadme, /began as a fork of.*Get Shit Done/i,

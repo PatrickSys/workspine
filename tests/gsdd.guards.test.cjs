@@ -3820,8 +3820,8 @@ describe('G37 - Launch Surface Consistency', () => {
       'package.json name must be workspine. FIX: Keep the package name aligned with README install commands.');
     assert.strictEqual(pkg.bin.workspine, 'bin/gsdd.mjs',
       'package.json bin.workspine must be bin/gsdd.mjs. FIX: Keep the workspine command aligned with README guidance.');
-    assert.strictEqual(pkg.bin.gsdd, 'bin/gsdd.mjs',
-      'package.json bin.gsdd must remain bin/gsdd.mjs. FIX: Keep the gsdd command aligned with README guidance.');
+    assert.strictEqual(pkg.bin.gsdd, undefined,
+      'package.json must not ship the gsdd alias in 0.36. FIX: Keep the gsdd command removed, as README guidance says.');
   });
 
   test('agents.block keeps launch proof posture out of consumer governance text', () => {

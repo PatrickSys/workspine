@@ -169,7 +169,7 @@ test('simulated 0.36 package works without a public gsdd command', { timeout: 12
     const simulatedManifestPath = path.join(simulatedPackage, 'package.json');
     const simulatedManifest = JSON.parse(fs.readFileSync(simulatedManifestPath, 'utf8'));
     assert.strictEqual(simulatedManifest.bin.workspine, 'bin/gsdd.mjs');
-    assert.strictEqual(simulatedManifest.bin.gsdd, 'bin/gsdd.mjs');
+    assert.strictEqual(simulatedManifest.bin.gsdd, undefined, 'the 0.36 package must not ship the gsdd public alias');
     delete simulatedManifest.bin.gsdd;
     fs.writeFileSync(simulatedManifestPath, `${JSON.stringify(simulatedManifest, null, 2)}\n`);
 
