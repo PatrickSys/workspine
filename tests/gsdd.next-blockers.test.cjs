@@ -138,6 +138,7 @@ describe('next --json consumes control-map blockers', () => {
     ['detached_head', 'warn'],
     ['no_upstream', 'warn'],
     ['last_fetch_only', 'info'],
+    ['upstream_gone', 'warn'],
   ]) {
     test(`unknown upstream freshness is reported, not blocked (${reason})`, async () => {
       const work = await initTrackedWorkspace(tmp);
@@ -150,6 +151,10 @@ describe('next --json consumes control-map blockers', () => {
         git(tmp, ['branch', '--unset-upstream']);
         const clean = buildControlMap({ workspaceRoot: tmp, planningDir: work });
         assert.ok(!clean.risks.some((risk) => risk.code === code));
+      }
+      if (reason === 'upstream_gone') {
+        git(tmp, ['update-ref', '-d', 'refs/remotes/origin/main']);
+        assert.match(git(tmp, ['status', '--porcelain', '--branch']).split('\n')[0], /\[gone\]/);
       }
       fs.appendFileSync(path.join(work, 'ROADMAP.md'), '\nLocal edit\n');
 
@@ -166,6 +171,12 @@ describe('next --json consumes control-map blockers', () => {
         allowed: true,
         warnsAboutFreshness: true,
       });
+      if (reason === 'upstream_gone') {
+        assert.deepStrictEqual(map.canonical_worktree.ahead_behind, { ahead: null, behind: null });
+        assert.match(freshnessRisks[0].message, /upstream ref is missing/);
+        assert.match(freshnessRisks[0].fix_hint, /fetch|upstream/);
+        assert.ok(warnings.some((warning) => warning.code === code && warning.risk?.reason === reason));
+      }
     });
   }
 

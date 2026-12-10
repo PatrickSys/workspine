@@ -192,9 +192,8 @@ function capBucket(entries) {
   return entries.length > MAX_DIRTY_BUCKET_ENTRIES ? entries.slice(0, MAX_DIRTY_BUCKET_ENTRIES) : entries;
 }
 
-function parseAheadBehind(branchLine) {
-  if (!branchLine) return { ahead: null, behind: null };
-  if (!branchLine.includes('...')) return { ahead: null, behind: null };
+function parseAheadBehind(branchLine, upstreamGone) {
+  if (upstreamGone || !branchLine?.includes('...')) return { ahead: null, behind: null };
   const ahead = branchLine.match(/ahead (\d+)/)?.[1];
   const behind = branchLine.match(/behind (\d+)/)?.[1];
   return {
@@ -307,6 +306,7 @@ function readGitWorktree(pathValue, workspaceRoot, { includeIgnoredPaths = false
   const head = runGit(pathValue, ['rev-parse', 'HEAD']);
   const gitTopLevel = runGit(pathValue, ['rev-parse', '--show-toplevel']);
   const buckets = status.ok ? parseStatusBuckets(status.stdout) : parseStatusBuckets('');
+  const upstreamGone = buckets.branch_line?.endsWith(' [gone]') ?? false;
   const nonBootstrapCounts = nonBootstrapDirtyCountsFromStatusBuckets(buckets);
   const ignoredCountResult = includeIgnoredCount && !includeIgnoredPaths ? runIgnoredCount(pathValue) : null;
   const ignoredEntries = includeIgnoredPaths ? capBucket(buckets.ignored) : [];
@@ -344,7 +344,8 @@ function readGitWorktree(pathValue, workspaceRoot, { includeIgnoredPaths = false
       ignored_count_included: includeIgnoredPaths || Boolean(ignoredCountResult),
       ignored_count_error: ignoredCountResult && !ignoredCountResult.ok ? ignoredCountResult.error : null,
     },
-    ahead_behind: parseAheadBehind(buckets.branch_line),
+    ahead_behind: parseAheadBehind(buckets.branch_line, upstreamGone),
+    upstream_gone: upstreamGone,
     status_error: status.ok ? null : [status.stderr, status.stdout].filter(Boolean).join('\n') || 'git status failed',
   };
 }
@@ -716,11 +717,13 @@ function buildRisks({ canonical, worktrees, annotations, rawAnnotations, runtime
     risks.push(risk);
   } else if (canonical.git_valid && canonical.dirty.counts.tracked > 0) {
     const reason = canonical.branch === 'HEAD' ? 'detached_head'
-      : canonical.ahead_behind.behind === null ? 'no_upstream'
-        : 'last_fetch_only';
+      : canonical.upstream_gone ? 'upstream_gone'
+        : canonical.ahead_behind.behind === null ? 'no_upstream'
+          : 'last_fetch_only';
     const messages = {
       detached_head: 'The stale-checkout block could not be evaluated because the canonical worktree has a detached HEAD.',
       no_upstream: 'The stale-checkout block could not be evaluated because the canonical branch has no upstream.',
+      upstream_gone: 'The stale-checkout block could not be evaluated because the configured upstream ref is missing.',
       last_fetch_only: 'The stale-checkout block compares against the local remote-tracking ref as of the last fetch. Workspine does not fetch.',
     };
     risks.push({
@@ -729,6 +732,7 @@ function buildRisks({ canonical, worktrees, annotations, rawAnnotations, runtime
       severity: reason === 'last_fetch_only' ? 'info' : 'warn',
       branch: canonical.branch,
       message: messages[reason],
+      ...(reason === 'upstream_gone' ? { fix_hint: 'Run git fetch --prune or set a valid upstream for the branch.' } : {}),
     });
   }
   if (canonical.dirty.counts.ignored > 0) {

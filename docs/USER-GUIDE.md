@@ -394,7 +394,8 @@ Other CLI commands that remain available outside the first-run path:
 The stale-checkout block (`canonical_dirty_behind_upstream`) requires tracked changes and a positive behind count from `git status`
 against the local remote-tracking ref. Workspine never fetches, so that count is only as fresh as the last `git fetch`.
 Untracked-only changes while behind stay warnings. A dirty checkout with tracked changes and a detached HEAD, no upstream,
-or an upstream that looks current is reported as `canonical_upstream_unverified`.
+a missing upstream ref, or an upstream that looks current is reported as `canonical_upstream_unverified`.
+A missing upstream ref produces an `upstream_gone` warning and leaves the ahead and behind counts unknown.
 The block refuses `scaffold`, `phase-status`, `lifecycle-transition`, `remember`, and lifecycle preflights for workflows that write,
 including `lifecycle-preflight plan`. It also refuses
 `decisions promote`, `decisions reject`, `decisions invalidate`, `next question add`, `next question answer`,
