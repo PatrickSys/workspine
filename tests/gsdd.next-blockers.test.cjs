@@ -25,7 +25,7 @@ describe('next --json consumes control-map blockers', () => {
     if (clone) fs.rmSync(clone, { recursive: true, force: true });
   });
 
-  function advanceUpstream(remoteFile) {
+  function advanceUpstream(remoteFile, { fetch = true } = {}) {
     remote = fs.mkdtempSync(path.join(os.tmpdir(), 'gsdd-next-remote-'));
     git(remote, ['init', '--bare', '-b', 'main', '.']);
     git(tmp, ['remote', 'add', 'origin', remote]);
@@ -38,7 +38,20 @@ describe('next --json consumes control-map blockers', () => {
     git(clone, ['add', remoteFile]);
     git(clone, ['commit', '-m', 'remote change']);
     git(clone, ['push']);
-    git(tmp, ['fetch', 'origin']);
+    if (fetch) git(tmp, ['fetch', 'origin']);
+  }
+
+  async function initTrackedWorkspace() {
+    const init = await runCliAsMain(tmp, ['init', '--auto', '--tools', 'agents']);
+    assert.strictEqual(init.exitCode, 0, init.output);
+    const work = path.join(tmp, '.work');
+    fs.writeFileSync(path.join(work, 'ROADMAP.md'), '# Roadmap\n\n- [ ] **Phase 1: First**\n');
+    fs.writeFileSync(path.join(work, 'state.json'), '{"current_state":"plan"}\n');
+    git(tmp, ['init', '-b', 'main']);
+    git(tmp, ['add', '-A']);
+    git(tmp, ['add', '-f', '.work/ROADMAP.md', '.work/state.json']);
+    git(tmp, ['-c', 'user.name=Fixture', '-c', 'user.email=fixture', 'commit', '-m', 'initial']);
+    return work;
   }
 
   test('dirty tracked file while behind upstream -> blocked_by names the risk', async () => {
@@ -86,6 +99,85 @@ describe('next --json consumes control-map blockers', () => {
         { blockedByRisk: packet.blocked_by.includes(risk), allowed, reason },
         { blockedByRisk: true, allowed: false, reason: risk },
       );
+    });
+  }
+
+  test('stale checkout refuses scaffold and lifecycle-transition before writing', async () => {
+    const work = await initTrackedWorkspace();
+    advanceUpstream('other.txt');
+    fs.appendFileSync(path.join(work, 'ROADMAP.md'), '\nLocal edit\n');
+
+    const phasesDir = path.join(work, 'phases');
+    if (fs.existsSync(phasesDir)) fs.rmdirSync(phasesDir);
+    const scaffold = await runCliAsMain(tmp, ['scaffold', 'phase', '1', 'first']);
+    const phaseDir = path.join(phasesDir, '01-first');
+    const phasesCreated = fs.existsSync(phasesDir);
+    const phaseCreated = fs.existsSync(phaseDir);
+
+    fs.mkdirSync(phaseDir, { recursive: true });
+    fs.writeFileSync(path.join(phaseDir, '01-PLAN.md'), '# Phase 1 Plan\n\n## Goal\n- \n\n## Tasks\n- [ ] \n');
+    const statePath = path.join(work, 'state.json');
+    const before = fs.readFileSync(statePath);
+    const transition = await runCliAsMain(tmp, [
+      'lifecycle-transition', 'plan', '--plan', '.work/phases/01-first/01-PLAN.md', '--authority', 'workflow', '--json',
+    ]);
+    const { status, error_code, changed } = JSON.parse(transition.output);
+    const code = 'canonical_dirty_behind_upstream';
+    assert.deepStrictEqual({
+      scaffoldExitCode: scaffold.exitCode,
+      scaffoldNamesRisk: scaffold.stderr.includes(code),
+      phasesCreated,
+      phaseCreated,
+      transitionExitCode: transition.exitCode,
+      status,
+      error_code,
+      changed,
+      stateUnchanged: fs.readFileSync(statePath).equals(before),
+    }, {
+      scaffoldExitCode: 1,
+      scaffoldNamesRisk: true,
+      phasesCreated: false,
+      phaseCreated: false,
+      transitionExitCode: 1,
+      status: 'error',
+      error_code: code,
+      changed: false,
+      stateUnchanged: true,
+    });
+  });
+
+  for (const [reason, severity] of [
+    ['detached_head', 'warn'],
+    ['no_upstream', 'warn'],
+    ['last_fetch_only', 'info'],
+  ]) {
+    test(`unknown upstream freshness is reported, not blocked (${reason})`, async () => {
+      const work = await initTrackedWorkspace();
+      advanceUpstream('other.txt', { fetch: reason !== 'last_fetch_only' });
+      const { pathToFileURL } = require('node:url');
+      const { buildControlMap } = await import(pathToFileURL(path.join(__dirname, '..', 'bin', 'lib', 'control-map.mjs')).href);
+      const code = 'canonical_upstream_unverified';
+      if (reason === 'detached_head') git(tmp, ['checkout', '--detach']);
+      if (reason === 'no_upstream') {
+        git(tmp, ['branch', '--unset-upstream']);
+        const clean = buildControlMap({ workspaceRoot: tmp, planningDir: work });
+        assert.ok(!clean.risks.some((risk) => risk.code === code));
+      }
+      fs.appendFileSync(path.join(work, 'ROADMAP.md'), '\nLocal edit\n');
+
+      const map = buildControlMap({ workspaceRoot: tmp, planningDir: work });
+      const freshnessRisks = map.risks.filter((risk) => risk.code === code);
+      const preflight = await runCliAsMain(tmp, ['lifecycle-preflight', 'plan', '1', '--json']);
+      const { allowed, warnings } = JSON.parse(preflight.output);
+      assert.deepStrictEqual({
+        risks: freshnessRisks.map((risk) => ({ reason: risk.reason, severity: risk.severity })),
+        allowed,
+        warnsAboutFreshness: warnings.some((warning) => warning.code === code),
+      }, {
+        risks: [{ reason, severity }],
+        allowed: true,
+        warnsAboutFreshness: true,
+      });
     });
   }
 

@@ -658,6 +658,8 @@ function buildRisks({ canonical, worktrees, annotations, rawAnnotations, runtime
         return 'Commit, stash, or checkpoint the canonical changes before planning, cleanup, merge, or broad execution.';
       case 'canonical_dirty_behind_upstream':
         return 'Commit/stash the canonical changes or sync the branch; do not mutate a dirty checkout that is behind upstream.';
+      case 'canonical_upstream_unverified':
+        return 'Use a branch with a configured upstream and run git fetch to refresh the local remote-tracking ref.';
       case 'canonical_branch_behind_upstream':
       case 'canonical_branch_diverged_upstream':
       case 'worktree_branch_behind_upstream':
@@ -712,6 +714,22 @@ function buildRisks({ canonical, worktrees, annotations, rawAnnotations, runtime
     };
     risk.fix_hint = fixHintForRisk(risk);
     risks.push(risk);
+  } else if (canonical.git_valid && canonical.dirty.counts.tracked > 0) {
+    const reason = canonical.branch === 'HEAD' ? 'detached_head'
+      : canonical.ahead_behind.behind === null ? 'no_upstream'
+        : 'last_fetch_only';
+    const messages = {
+      detached_head: 'The stale-checkout block could not be evaluated because the canonical worktree has a detached HEAD.',
+      no_upstream: 'The stale-checkout block could not be evaluated because the canonical branch has no upstream.',
+      last_fetch_only: 'The stale-checkout block compares against the local remote-tracking ref as of the last fetch. Workspine does not fetch.',
+    };
+    risks.push({
+      code: 'canonical_upstream_unverified',
+      reason,
+      severity: reason === 'last_fetch_only' ? 'info' : 'warn',
+      branch: canonical.branch,
+      message: messages[reason],
+    });
   }
   if (canonical.dirty.counts.ignored > 0) {
     risks.push({
@@ -815,6 +833,7 @@ function buildInterventions(risks) {
   if (codes.has('write_set_overlap')) interventions.push('Resolve overlapping local annotation write sets before starting another owned-write workflow.');
   if (codes.has('dirty_path_write_set_overlap')) interventions.push('Checkpoint, commit, stash, or explicitly classify dirty paths that overlap classified write sets before owned-write transitions.');
   if (codes.has('canonical_dirty_behind_upstream')) interventions.push('Sync the canonical branch or preserve dirty canonical work before mutating a stale checkout.');
+  if (risks.some((risk) => risk.code === 'canonical_upstream_unverified' && risk.severity === 'warn')) interventions.push('Confirm upstream freshness (fetch, or set an upstream) before treating a dirty checkout as current.');
   if (codes.has('canonical_branch_behind_upstream') || codes.has('canonical_branch_diverged_upstream') || codes.has('worktree_branch_behind_upstream') || codes.has('worktree_branch_diverged_upstream')) interventions.push('Review upstream divergence before relying on stale branch state for implementation decisions.');
   if (codes.has('detached_candidate_worktree')) interventions.push('Classify detached worktree intent before using it for execution or cleanup decisions.');
   if (codes.has('canonical_dirty')) interventions.push('Checkpoint or classify canonical dirty work before planning, cleanup, merge, or broad execution.');
@@ -877,4 +896,9 @@ export function buildControlMap({
     risks,
     interventions: buildInterventions(risks),
   };
+}
+
+export function findStaleCheckoutRisk({ workspaceRoot, planningDir, controlMapReport = null }) {
+  const map = controlMapReport || buildControlMap({ workspaceRoot, planningDir });
+  return map.risks.find((risk) => risk.code === 'canonical_dirty_behind_upstream') || null;
 }

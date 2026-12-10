@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'fs';
 import { isAbsolute, join, relative, resolve } from 'path';
 import { output } from './cli-utils.mjs';
-import { buildControlMap, resolveGitBranchDeclaration } from './control-map.mjs';
+import { buildControlMap, findStaleCheckoutRisk, resolveGitBranchDeclaration } from './control-map.mjs';
 import {
   collectNativePhaseArtifacts,
   evaluateLifecycleState,
@@ -1205,16 +1205,18 @@ function validateTransitionArtifact({ planningDir, target, planArg, artifactArg,
     throw transitionErrorForCli('gaps_not_recorded', 'The supplied verification artifact does not record gaps or a human gate.', [artifact.relative]);
   }
   const warnings = [];
+  let controlMapReport = null;
   if (brownfieldChain && target === 'execute') {
     const contractGuard = preWriteGuard;
     // Artifact/approval refusal keeps precedence. The final mutation guard
     // runs before both a state write and replay, with one control-map scan.
     preWriteGuard = () => {
       const change = contractGuard();
+      controlMapReport = buildControlMap({ workspaceRoot, planningDir });
       const continuity = brownfieldBranchContinuity({
         workspaceRoot,
         change,
-        map: buildControlMap({ workspaceRoot, planningDir }),
+        map: controlMapReport,
         stateLabel,
       });
       if (continuity.severity === 'block') {
@@ -1223,6 +1225,16 @@ function validateTransitionArtifact({ planningDir, target, planArg, artifactArg,
       if (continuity.severity === 'warn') warnings.push(continuity);
     };
   }
+  const artifactGuard = preWriteGuard;
+  preWriteGuard = () => {
+    const result = artifactGuard?.();
+    const staleRisk = findStaleCheckoutRisk({ workspaceRoot, planningDir, controlMapReport });
+    if (staleRisk) {
+      const { artifacts } = controlMapNotice(staleRisk, stateLabel);
+      throw transitionErrorForCli(staleRisk.code, staleRisk.message, artifacts);
+    }
+    return result;
+  };
   return {
     workspaceRoot,
     plan,
