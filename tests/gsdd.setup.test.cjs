@@ -244,6 +244,28 @@ describe('gsdd setup facade', () => {
     }
   });
 
+  test('migration refuses a non-file legacy helper target before moving state', async () => {
+    for (const args of [
+      ['setup', '--migrate', '--yes'],
+      ['init', '--migrate', '--auto', '--tools', 'agents'],
+    ]) {
+      const root = path.join(tmpDir, args[0]);
+      const legacy = path.join(root, '.planning');
+      writeFile(path.join(legacy, 'config.json'), JSON.stringify({ initVersion: 'v1.1' }));
+      fs.mkdirSync(path.join(legacy, 'bin', 'gsdd.mjs'), { recursive: true });
+      const before = snapshotTree(root);
+
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const result = await runCliAsMain(root, args);
+        assert.strictEqual(result.exitCode, 1, result.output);
+        assert.match(result.output, /target must be a regular file inside bin\//);
+        assert.ok(fs.existsSync(legacy), 'failed preflight must leave .planning in place');
+        assert.strictEqual(fs.existsSync(path.join(root, '.work')), false);
+        assert.deepStrictEqual(snapshotTree(root), before, 'refusal and retry must preserve every path and byte');
+      }
+    }
+  });
+
   test('bare interactive setup defaults to this repo and recommended portable skills with one consent', async () => {
     let consentPrompts = 0;
     const result = await runPromptedSetup(tmpDir, [], {
