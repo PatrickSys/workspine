@@ -100,7 +100,7 @@ export function migrateLegacyState(root, {
     try {
       rename(state.dir, state.legacyDir);
     } catch (rollbackError) {
-      throw new AggregateError([error, rollbackError], 'Migration receipt failed and rollback could not restore .planning/.');
+      throw new AggregateError([error, rollbackError], `${error.message}\nCould not restore .planning/: ${rollbackError.message}`);
     }
     throw error;
   }
@@ -116,16 +116,17 @@ export function migrateLegacyState(root, {
         || readFileSync(receiptPath, 'utf8') !== formatReceipt(receipt)) {
         throw new Error('Migration rollback refused because the planning roots or receipt changed.');
       }
+      restoreWrites();
+      unlinkSync(receiptPath);
       try {
-        restoreWrites();
-      } finally {
-        unlinkSync(receiptPath);
+        rename(state.dir, state.legacyDir);
+      } catch (error) {
         try {
-          rename(state.dir, state.legacyDir);
-        } catch (error) {
           writeReceipt(receiptPath, formatReceipt(receipt));
-          throw error;
+        } catch (receiptError) {
+          throw new AggregateError([error, receiptError], `${error.message}\n${receiptError.message}`);
         }
+        throw error;
       }
     },
   };
