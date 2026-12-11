@@ -1,12 +1,53 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 const activeJournal = new AsyncLocalStorage();
 const RECOVERY_PREFIX = '.workspine-recovery-';
+const ORIGINALS_PREFIX = '.workspine-migration-originals-';
+const CHANGE_LOG = 'changes.jsonl';
+const EMPTY_FILE_HASH = createHash('sha256').digest('hex');
+const FILE_HASH = /^[a-f0-9]{64}$/;
+let mutationObserver;
 
-export function listMigrationRecoveryDirectories(root) {
+export function setMigrationMutationObserverForTest(observer) {
+  mutationObserver = observer;
+}
+
+export function migrationMutation(operation, path, mutate) {
+  const result = mutate();
+  mutationObserver?.(operation, path);
+  return result;
+}
+
+function mutate(operation, path, ...args) {
+  return migrationMutation(operation, path, () => fs[operation](path, ...args));
+}
+
+export function renameSync(source, destination) {
+  return migrationMutation('renameSync', destination, () => fs.renameSync(source, destination));
+}
+
+export function rmdirSync(path) {
+  return mutate('rmdirSync', path);
+}
+
+function syncPath(path) {
+  const fd = fs.openSync(path, 'r');
+  try {
+    migrationMutation('fsyncSync', path, () => fs.fsyncSync(fd));
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+export function syncMigrationDirectory(path) {
+  // Node cannot open directories for fsync on Windows.
+  if (process.platform !== 'win32') syncPath(path);
+}
+
+function listDirectories(root, prefix) {
   let entries;
   try {
     entries = fs.readdirSync(root, { withFileTypes: true });
@@ -16,9 +57,25 @@ export function listMigrationRecoveryDirectories(root) {
     throw error;
   }
   return entries
-    .filter((entry) => entry.isDirectory() && entry.name.startsWith(RECOVERY_PREFIX))
+    .filter((entry) => entry.isDirectory() && entry.name.startsWith(prefix))
     .map((entry) => entry.name)
     .sort();
+}
+
+export function listMigrationRecoveryDirectories(root) {
+  return listDirectories(root, RECOVERY_PREFIX);
+}
+
+export function reportMigrationOriginals(root) {
+  for (const directory of listDirectories(root, ORIGINALS_PREFIX) ?? []) {
+    console.error(`Original .planning files replaced by migration are in ${directory}/.`);
+  }
+}
+
+export function migrationRecoveryDirectory(root, receipt) {
+  const key = createHash('sha256').update(receipt.migrated_at)
+    .update(receipt.pre_migration_tree_sha256).digest('hex').slice(0, 32);
+  return join(root, RECOVERY_PREFIX + key);
 }
 
 export function migrationRecoveryListingError(root) {
@@ -26,30 +83,47 @@ export function migrationRecoveryListingError(root) {
 }
 
 // Outside migration, these operations have their ordinary filesystem behavior.
-export function withMigrationWrite(path, write, { atomic = false } = {}) {
+export function withMigrationWrite(path, write, { atomic = false, expected } = {}) {
   const journal = activeJournal.getStore();
-  return journal ? journal.write(path, write, atomic) : write();
+  return journal ? journal.write(path, write, atomic, expected) : write();
 }
 
-export function writeFileSync(path, ...args) {
-  return withMigrationWrite(path, () => fs.writeFileSync(path, ...args));
+export function migrationTempPath(path) {
+  return activeJournal.getStore()?.tempPath(path);
+}
+
+function hash(bytes) {
+  return createHash('sha256').update(bytes).digest('hex');
+}
+
+export function writeFileSync(path, bytes, ...args) {
+  return withMigrationWrite(path, () => mutate('writeFileSync', path, bytes, ...args), {
+    expected: () => hash(bytes),
+  });
 }
 
 export function cpSync(source, destination, ...args) {
-  return withMigrationWrite(destination, () => fs.cpSync(source, destination, ...args));
+  return withMigrationWrite(destination, () =>
+    migrationMutation('cpSync', destination, () => fs.cpSync(source, destination, ...args)), {
+    expected: () => hash(fs.readFileSync(source)),
+  });
 }
 
 export function chmodSync(path, mode) {
-  return withMigrationWrite(path, () => fs.chmodSync(path, mode));
+  return withMigrationWrite(path, () => mutate('chmodSync', path, mode), {
+    expected: () => hash(fs.readFileSync(path)),
+  });
 }
 
 export function unlinkSync(path) {
-  return withMigrationWrite(path, () => fs.unlinkSync(path), { atomic: true });
+  return withMigrationWrite(path, () => mutate('unlinkSync', path), { atomic: true, expected: () => null });
 }
 
 export function mkdirSync(path, options) {
   const journal = activeJournal.getStore();
-  return journal ? journal.mkdir(path, options) : fs.mkdirSync(path, options);
+  if (journal) return journal.mkdir(path, options);
+  if (options?.recursive && fs.existsSync(path)) return fs.mkdirSync(path, options);
+  return mutate('mkdirSync', path, options);
 }
 
 // Capture the original state of each destination when its writer runs. An
@@ -57,12 +131,12 @@ export function mkdirSync(path, options) {
 export function createMigrationWriteJournal(root, replaceFile) {
   const entries = new Map();
   const backups = new Map();
-  const recoveryPrefix = join(root, RECOVERY_PREFIX);
   let recoveryDirectory;
+  let recoveryCreated = false;
   let recoveryIgnored = false;
+  let logCreated = false;
 
   const workspacePath = (path) => relative(root, path).split(sep).join('/');
-  const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
 
   function inspect(path, directory) {
     const stat = fs.lstatSync(path, { throwIfNoEntry: false });
@@ -88,7 +162,11 @@ export function createMigrationWriteJournal(root, replaceFile) {
   }
 
   function ensureRecoveryDirectory() {
-    recoveryDirectory ??= fs.mkdtempSync(recoveryPrefix);
+    if (!recoveryCreated) {
+      mutate('mkdirSync', recoveryDirectory, { mode: 0o700 });
+      recoveryCreated = true;
+      syncMigrationDirectory(root);
+    }
     if (!recoveryIgnored) {
       activeJournal.exit(() => replaceFile(join(recoveryDirectory, '.gitignore'), '*\n'));
       recoveryIgnored = true;
@@ -97,7 +175,10 @@ export function createMigrationWriteJournal(root, replaceFile) {
   }
 
   function readBackup({ backup, size, sha256 }) {
-    const bytes = fs.readFileSync(join(recoveryDirectory, backup));
+    const path = join(recoveryDirectory, backup);
+    missingDirectories(dirname(path));
+    if (!inspect(path, false)) throw new Error(`Missing migration recovery copy: ${backup}`);
+    const bytes = fs.readFileSync(path);
     if (bytes.length !== size || hash(bytes) !== sha256) {
       throw new Error(`Migration recovery copy failed verification: ${backup}`);
     }
@@ -111,21 +192,43 @@ export function createMigrationWriteJournal(root, replaceFile) {
     const bytes = fs.readFileSync(path);
     const backup = `files/${workspacePath(path)}`;
     const destination = join(ensureRecoveryDirectory(), backup);
-    fs.mkdirSync(dirname(destination), { recursive: true });
-    activeJournal.exit(() => replaceFile(destination, bytes));
+    activeJournal.exit(() => {
+      for (const directory of missingDirectories(dirname(destination))) {
+        mkdirSync(directory);
+        syncMigrationDirectory(dirname(directory));
+      }
+      replaceFile(destination, bytes);
+      syncMigrationDirectory(dirname(destination));
+    });
     const entry = { backup, size: bytes.length, sha256: hash(bytes), mode };
     readBackup(entry);
     backups.set(path, entry);
     return entry;
   }
 
+  function tempPath(path) {
+    return join(dirname(path), `.${basename(path)}.${basename(recoveryDirectory).slice(RECOVERY_PREFIX.length)}.migration-tmp`);
+  }
+
+  function record(path, original, next, atomic) {
+    const log = join(ensureRecoveryDirectory(), CHANGE_LOG);
+    const line = JSON.stringify({ path: workspacePath(path), original, next, atomic });
+    mutate('appendFileSync', log, `${line}\n`, { flush: true, mode: 0o600 });
+    if (!logCreated) {
+      syncMigrationDirectory(recoveryDirectory);
+      logCreated = true;
+    }
+  }
+
   const journal = {
-    write(path, operation, atomic) {
+    tempPath,
+    write(path, operation, atomic, expected) {
       path = resolve(path);
       missingDirectories(dirname(path));
       const previous = entries.get(path);
       const stat = inspect(path, false);
       const entry = previous ?? (stat ? saveOriginal(path, stat.mode) : {});
+      if (expected) record(path, entry, expected(), atomic);
       // In-place writes may have changed bytes even if they throw. An atomic
       // replacement or unlink only changes the destination on success.
       if (!atomic) entries.set(path, entry);
@@ -137,30 +240,119 @@ export function createMigrationWriteJournal(root, replaceFile) {
     mkdir(path, options) {
       path = resolve(path);
       const missing = missingDirectories(path);
-      if (!options?.recursive) {
-        const result = fs.mkdirSync(path, options);
-        entries.set(path, { directory: true });
-        return result;
-      }
-      for (const directory of missing) {
-        fs.mkdirSync(directory, { mode: options.mode });
-        entries.set(directory, { directory: true });
+      if (!options?.recursive && missing.length === 0) return fs.mkdirSync(path, options);
+      const directories = options?.recursive ? missing : [path];
+      for (const directory of directories) {
+        const entry = { directory: true };
+        record(directory, entry, 'directory', false);
+        mutate('mkdirSync', directory, { mode: options?.mode });
+        entries.set(directory, entry);
       }
       return missing[0];
     },
   };
 
+  function discard(directory) {
+    if (fs.lstatSync(directory, { throwIfNoEntry: false })?.isDirectory()) {
+      for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+        const path = join(directory, entry.name);
+        if (entry.isDirectory()) discard(path);
+        else mutate('unlinkSync', path);
+      }
+      rmdirSync(directory);
+    }
+  }
+
+  function loadChanges() {
+    const log = join(recoveryDirectory, CHANGE_LOG);
+    const storage = inspect(recoveryDirectory, true);
+    if (!storage) return;
+    if (process.platform !== 'win32' && (storage.uid !== process.geteuid() || (storage.mode & 0o077) !== 0)) {
+      throw new Error('Migration recovery storage must be private and owned by the current user.');
+    }
+    if (!inspect(log, false)) return;
+    const lines = fs.readFileSync(log, 'utf8').split('\n');
+    // A write torn before append+flush returned cannot have reached its target.
+    lines.pop();
+    for (const line of lines) {
+      const { path: local, original, next, atomic } = JSON.parse(line);
+      if (typeof local !== 'string' || !local || local.split('/').some((part) => !part || part === '.' || part === '..')
+        || local.includes('\\') || (!([null, 'directory'].includes(next)) && !(typeof next === 'string' && FILE_HASH.test(next)))
+        || typeof atomic !== 'boolean' || !original || typeof original !== 'object') {
+        throw new Error('Invalid path or write in migration recovery log.');
+      }
+      const path = resolve(root, local);
+      const stateFile = local.startsWith('.work/') && local !== '.work/migration-receipt.json';
+      const adapter = /^(?:\.agents|\.claude|\.codex|\.opencode)(?:\/|$)/.test(local);
+      if (workspacePath(path) !== local
+        || !(stateFile || adapter || ['.gitignore', 'AGENTS.md', 'goal.md'].includes(local))) {
+        throw new Error('Invalid destination in migration recovery log.');
+      }
+      missingDirectories(dirname(path));
+      const entry = entries.get(path) ?? { ...original, allowed: new Set() };
+      if (entry.backup && (entry.backup !== `files/${local}` || !FILE_HASH.test(entry.sha256)
+        || !Number.isSafeInteger(entry.size) || !Number.isInteger(entry.mode))) {
+        throw new Error('Invalid original in migration recovery log.');
+      }
+      entry.allowed.add(next);
+      entry.replaced ||= atomic;
+      entries.set(path, entry);
+      if ((atomic && next !== null) || entry.backup) {
+        const temporary = tempPath(path);
+        const tempEntry = entries.get(temporary) ?? { allowed: new Set([EMPTY_FILE_HASH]) };
+        tempEntry.allowed.add(next);
+        if (entry.sha256) tempEntry.allowed.add(entry.sha256);
+        entries.set(temporary, tempEntry);
+      }
+    }
+  }
+
+  function verifyChanges() {
+    for (const [path, entry] of entries) {
+      const stat = inspect(path, entry.directory);
+      if (entry.backup) readBackup(entry);
+      if (!stat) continue;
+      if (entry.directory) {
+        if (fs.readdirSync(path).some((name) => !entries.has(join(path, name)))) {
+          throw new Error(`Migration output directory gained other files: ${workspacePath(path)}.`);
+        }
+        continue;
+      }
+      const actual = hash(fs.readFileSync(path));
+      if (actual !== entry.sha256 && !entry.allowed.has(actual)) {
+        throw new Error(`Migration output changed after interruption: ${workspacePath(path)}.`);
+      }
+    }
+  }
+
+  function syncWrittenFiles() {
+    if (process.platform === 'win32') return;
+    const directories = new Set([root]);
+    for (const [path, entry] of entries) {
+      if (entry.directory) directories.add(path);
+      directories.add(dirname(path));
+      if (!entry.directory && inspect(path, false)) syncPath(path);
+    }
+    for (const directory of directories) {
+      if (inspect(directory, true)) syncMigrationDirectory(directory);
+    }
+  }
+
   return {
-    preflight() {
+    attach(receipt) {
+      recoveryDirectory = migrationRecoveryDirectory(root, receipt);
+    },
+    preflight(pendingPath) {
       // Check the parent before moving .planning; allocate backups only when needed.
       try {
-        fs.rmdirSync(fs.mkdtempSync(recoveryPrefix));
+        rmdirSync(mutate('mkdtempSync', join(pendingPath, 'probe-')));
       } catch (error) {
         throw new Error(`Could not prepare migration recovery storage in ${root}: ${String(error?.message ?? error)}. Nothing was moved.`, { cause: error });
       }
     },
     run: (initialize) => activeJournal.run(journal, initialize),
-    get recoveryDirectory() { return recoveryDirectory; },
+    syncWrittenFiles,
+    get recoveryDirectory() { return recoveryCreated ? recoveryDirectory : null; },
     retain(firstError, rollbackError) {
       const directory = ensureRecoveryDirectory();
       const files = [...backups].map(([path, { backup, size, sha256, mode }]) => ({
@@ -173,11 +365,38 @@ export function createMigrationWriteJournal(root, replaceFile) {
       }, null, 2)}\n`);
     },
     discard() {
-      if (recoveryDirectory) {
-        fs.rmSync(recoveryDirectory, { recursive: true, force: true });
+      discard(recoveryDirectory);
+    },
+    finish() {
+      const originals = join(recoveryDirectory, 'files', '.work');
+      if (inspect(originals, true)) {
+        const archive = join(root, ORIGINALS_PREFIX + basename(recoveryDirectory).slice(RECOVERY_PREFIX.length));
+        if (fs.lstatSync(archive, { throwIfNoEntry: false })) throw new Error('Migration originals backup already exists.');
+        renameSync(recoveryDirectory, archive);
+        syncMigrationDirectory(root);
+      } else {
+        discard(recoveryDirectory);
       }
     },
-    restore() {
+    loadInterrupted() {
+      if (inspect(recoveryDirectory, true) && inspect(join(recoveryDirectory, 'recovery.json'), false)) {
+        throw new Error('A previous rollback recorded a recovery error. Preserve its backups.');
+      }
+      loadChanges();
+      verifyChanges();
+      return entries;
+    },
+    tempPath,
+    retireInterrupted() {
+      if (!inspect(recoveryDirectory, true)) return;
+      // Detach the log only after restoration. A further stop can then
+      // validate the untouched moved tree even if scratch cleanup is partial.
+      const retired = join(root, basename(recoveryDirectory).replace(RECOVERY_PREFIX, '.workspine-migration-discard-'));
+      renameSync(recoveryDirectory, retired);
+      syncMigrationDirectory(root);
+      discard(retired);
+    },
+    restore(replaceInterrupted) {
       const errors = [];
       for (const [path, entry] of [...entries].reverse()) {
         try {
@@ -186,21 +405,21 @@ export function createMigrationWriteJournal(root, replaceFile) {
           if (entry.backup) {
             const original = readBackup(entry);
             if (!stat || !fs.readFileSync(path).equals(original)) {
-              if (!stat || entry.replaced) {
-                replaceFile(path, original);
+              if (!stat || entry.replaced || replaceInterrupted) {
+                (replaceInterrupted ?? replaceFile)(path, original);
               } else {
-                if (stat.mode !== entry.mode) fs.chmodSync(path, entry.mode);
-                fs.writeFileSync(path, original);
+                if (stat.mode !== entry.mode) mutate('chmodSync', path, entry.mode);
+                mutate('writeFileSync', path, original);
               }
             }
-            if (fs.lstatSync(path).mode !== entry.mode) fs.chmodSync(path, entry.mode);
+            if (fs.lstatSync(path).mode !== entry.mode) mutate('chmodSync', path, entry.mode);
           } else if (stat) {
             if (entry.directory) {
-              fs.rmdirSync(path);
+              rmdirSync(path);
             } else {
               // A copied brief can inherit the source's read-only attribute.
-              if (process.platform === 'win32' && (stat.mode & 0o222) === 0) fs.chmodSync(path, 0o644);
-              fs.unlinkSync(path);
+              if (process.platform === 'win32' && (stat.mode & 0o222) === 0) mutate('chmodSync', path, 0o644);
+              mutate('unlinkSync', path);
             }
           }
         } catch (error) {

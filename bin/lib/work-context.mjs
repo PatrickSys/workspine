@@ -16,7 +16,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from 'path';
 import { collectNativePhaseArtifacts, evaluateLifecycleState, partitionPlanChains } from './lifecycle-state.mjs';
 import { resolveStateDir, stateAuthorityGate, STATE_DIR_NAME } from './state-dir.mjs';
 import { writeFileAtomic as replaceFileAtomically } from './atomic-write.mjs';
-import { mkdirSync, withMigrationWrite } from './migration-writes.mjs';
+import { migrationMutation, mkdirSync, withMigrationWrite } from './migration-writes.mjs';
 
 export const WORK_DIR_NAME = STATE_DIR_NAME;
 
@@ -153,13 +153,19 @@ function writeFileAtomic(filePath, content) {
 function appendFileDurable(filePath, content) {
   ensureDir(dirname(filePath));
   withMigrationWrite(filePath, () => {
-    const fd = openSync(filePath, 'a');
+    const fd = existsSync(filePath)
+      ? openSync(filePath, 'a')
+      : migrationMutation('openSync', filePath, () => openSync(filePath, 'a'));
     try {
-      writeSync(fd, content);
-      fsyncSync(fd);
+      migrationMutation('writeSync', filePath, () => writeSync(fd, content));
+      migrationMutation('fsyncSync', filePath, () => fsyncSync(fd));
     } finally {
       closeSync(fd);
     }
+  }, {
+    expected: () => createHash('sha256')
+      .update(existsSync(filePath) ? readFileSync(filePath) : '')
+      .update(content).digest('hex'),
   });
 }
 

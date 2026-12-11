@@ -1,18 +1,23 @@
 import { createHash, randomUUID } from 'crypto';
-import { lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'fs';
+import { lstatSync, readFileSync, readdirSync, readlinkSync, realpathSync } from 'fs';
 import { hostname } from 'os';
-import { basename, isAbsolute, join, relative, resolve, sep } from 'path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'path';
 import { isDeepStrictEqual } from 'util';
-import { writeFileAtomic } from './atomic-write.mjs';
+import { createAtomicFileWriter, writeFileAtomic } from './atomic-write.mjs';
 import { parseFlagValue } from './cli-utils.mjs';
 import { readManifest } from './manifest.mjs';
-import { listMigrationRecoveryDirectories } from './migration-writes.mjs';
+import { createMigrationWriteJournal, listMigrationRecoveryDirectories, migrationRecoveryDirectory, mkdirSync, renameSync, rmdirSync, syncMigrationDirectory, unlinkSync, writeFileSync } from './migration-writes.mjs';
 import { LEGACY_SIGNATURE, resolveStateDir } from './state-dir.mjs';
 
 const RECEIPT_NAME = 'migration-receipt.json';
 export const PENDING_RECORD_NAME = '.workspine-migration-pending.json';
 const PENDING_RECORD_FILE = 'record.json';
+const UUID = '[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}';
 const OWNER_TOKEN = /^owner-([a-f0-9]{64})-([1-9]\d*)-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const PENDING_TEMP = new RegExp(`^\\.record\\.json\\.[1-9]\\d*\\.${UUID}\\.tmp$`);
+const RECEIPT_TEMP = new RegExp(`^\\.migration-receipt\\.json\\.[1-9]\\d*\\.${UUID}\\.tmp$`);
+const PROBE_DIRECTORY = /^probe-[a-zA-Z0-9]{6}$/;
+const OLD_PROBE_DIRECTORY = /^\.workspine-recovery-[a-zA-Z0-9]{6}$/;
 const MIGRATION_CLI_NAMES = new Set(['gsdd.mjs', 'workspine', 'gsdd', 'gsdd-cli']);
 const HISTORICAL_WORK_LAUNCHER_HASHES = new Set([
   '593d878eb2808dd318abccc67d0efef5b90addfc29a7a03f8114d1a1101a9fcf', // Published v0.36.0
@@ -21,6 +26,7 @@ const HISTORICAL_WORK_LAUNCHER_HASHES = new Set([
 export const MIGRATION_RECOVERY_FIX = 'Stop any running migration, preserve this workspace, and restore a pre-migration backup in a clean workspace. Then run `npx -y workspine setup --migrate --yes` there.';
 export const MIGRATION_RECOVERY_REFUSAL = `A previous migration to .work/ did not finish or has retained recovery files. No files were written. Run \`npx -y workspine health\` to inspect the state. ${MIGRATION_RECOVERY_FIX}`;
 export const LEGACY_LAUNCHER_WARNING = 'Incomplete legacy migration: .work/ still contains the .planning launcher.';
+export const HISTORICAL_RECEIPT_WARNING = 'Incomplete legacy migration: the receipt was written before generated files were refreshed.';
 export const LEGACY_LAUNCHER_REPAIR = 'From the workspace root, run `npx -y workspine init` to repair the generated files.';
 
 function normalizedRelative(root, filePath) {
@@ -31,17 +37,22 @@ function formatReceipt(receipt) {
   return `${JSON.stringify(receipt, null, 2)}\n`;
 }
 
-function collectEntries(root, directory = root, entries = []) {
-  const children = readdirSync(directory, { withFileTypes: true })
-    .sort((left, right) => left.name.localeCompare(right.name, 'en'));
-  for (const child of children) {
-    const filePath = join(directory, child.name);
+function collectEntries(root, directory, entries, originalsByParent) {
+  const originals = originalsByParent.get(directory);
+  const children = new Set([...readdirSync(directory), ...(originals?.keys() ?? [])]);
+  for (const name of [...children].sort((left, right) => left.localeCompare(right, 'en'))) {
+    const filePath = join(directory, name);
+    const entryPath = normalizedRelative(root, filePath);
+    if (originals?.has(name)) {
+      const original = originals.get(name);
+      if (original) entries.push({ path: entryPath, type: 'file', size: original.size, sha256: original.sha256 });
+      continue;
+    }
     const stat = lstatSync(filePath);
     if (stat.isSymbolicLink()) throw new Error(`Refusing linked legacy entry: ${normalizedRelative(root, filePath)}`);
-    const entryPath = normalizedRelative(root, filePath);
     if (stat.isDirectory()) {
       entries.push({ path: `${entryPath}/`, type: 'directory' });
-      collectEntries(root, filePath, entries);
+      collectEntries(root, filePath, entries, originalsByParent);
     } else if (stat.isFile()) {
       const bytes = readFileSync(filePath);
       entries.push({
@@ -57,8 +68,15 @@ function collectEntries(root, directory = root, entries = []) {
   return entries;
 }
 
-export function digestLegacyTree(legacyDir) {
-  const entries = collectEntries(legacyDir);
+export function digestLegacyTree(legacyDir, originals = new Map()) {
+  const originalsByParent = new Map();
+  for (const [path, original] of originals) {
+    const parent = dirname(path);
+    if (!originalsByParent.has(parent)) originalsByParent.set(parent, new Map());
+    originalsByParent.get(parent).set(basename(path), original);
+  }
+  const entries = [];
+  collectEntries(legacyDir, legacyDir, entries, originalsByParent);
   const digestInput = entries.map((entry) => JSON.stringify(entry)).join('\n');
   return {
     entryCount: entries.length,
@@ -87,8 +105,8 @@ function migrationReceiptStatus(workDir, receipt) {
   return hasHistoricalGeneration(workDir, receipt) ? 'historical' : 'unverified';
 }
 
-function hasHistoricalGeneration(workDir, receipt) {
-  // A manifest-owned .work launcher is evidence of the final generation pass.
+function hasHistoricalGeneration(workDir, receipt, stateDirName = '.work') {
+  // The manifest-owned launcher's state root identifies the generation pass.
   const helper = 'bin/gsdd.mjs';
   if (!lstatSync(join(workDir, 'generation-manifest.json'), { throwIfNoEntry: false })?.isFile()) return false;
   const manifest = readManifest(workDir);
@@ -104,12 +122,12 @@ function hasHistoricalGeneration(workDir, receipt) {
   if (!launcher) {
     // A dated final manifest can stand in for the missing bytes only for
     // launchers known to have shipped or been generated before promotion.
-    return generated >= migrated && HISTORICAL_WORK_LAUNCHER_HASHES.has(expectedHash);
+    return stateDirName === '.work' && generated >= migrated && HISTORICAL_WORK_LAUNCHER_HASHES.has(expectedHash);
   }
   if (!launcher.isFile()) return false;
   // Matching launcher bytes can verify generation across clock corrections.
   const bytes = readFileSync(helperPath);
-  if (!bytes.includes('Usage: node .work/bin/gsdd.mjs ')) return false;
+  if (!bytes.includes(`Usage: node ${stateDirName}/bin/gsdd.mjs `)) return false;
   if (createHash('sha256').update(bytes).digest('hex') === expectedHash) return true;
   // Latin-1 preserves every byte except the CRs removed from CRLF pairs.
   const normalized = bytes.toString('latin1').replace(/\r\n/g, '\n');
@@ -140,32 +158,52 @@ export function inspectMigrationRecovery(state) {
   } catch {
     // Unreadable receipt or generation evidence cannot establish completion.
   }
-  if (receipt === 'pending' || receipt === 'unverified') {
-    return { receipt, pending: `${state.name}/${RECEIPT_NAME}` };
-  }
-
   const finished = state.status === 'current' && (receipt === 'complete' || receipt === 'historical');
   const path = join(state.root, PENDING_RECORD_NAME);
+  const pending = receipt === 'pending' || receipt === 'unverified' ? `${state.name}/${RECEIPT_NAME}` : PENDING_RECORD_NAME;
   try {
     const stat = lstatSync(path, { throwIfNoEntry: false });
-    if (!stat) return state.status === 'current' && receipt === 'absent' && hasLegacyLauncher(state.dir)
-      ? { receipt, legacyLauncher: true }
-      : { receipt };
+    if (!stat) {
+      if (state.status === 'current') {
+        if (receipt === 'unverified' && canRepairHistoricalMove(state, receiptData)) {
+          return { receipt, pending, historicalRepair: true };
+        }
+        if (receipt === 'absent' && hasLegacyLauncher(state.dir)) return { receipt, legacyLauncher: true };
+      }
+      return receipt === 'pending' || receipt === 'unverified' ? { receipt, pending } : { receipt };
+    }
     if (finished) {
       const marker = readPendingRecord(path, stat);
       if (markerMatchesReceipt(marker, receiptData)) return { receipt, staleMarker: marker };
     }
     if (state.status === 'legacy_migratable') {
+      const marker = readRetryMarker(state, path, stat);
+      if (marker && pendingOwnerStopped(state, marker)) return { receipt, pending, retryMarker: marker };
+    }
+    if (state.status === 'current' && (receipt === 'absent' || receipt === 'pending')) {
       const marker = readPendingRecord(path, stat);
-      if (matchesLegacyTree(state, marker.data) && pendingOwnerStopped(state, marker)) {
-        return { receipt, pending: PENDING_RECORD_NAME, retryMarker: marker };
+      if (marker.stat.isDirectory() && pendingOwnerStopped(state, marker) && isPendingReceipt(marker.data)
+        && (!receiptData || isDeepStrictEqual(marker.data, receiptData))) {
+        return { receipt, pending, resumeMarker: marker };
       }
     }
   } catch {
     // Preserve unreadable or unexpected contents at the reserved path.
   }
   if (finished) return { receipt, preservedMarker: true };
-  return { receipt, pending: PENDING_RECORD_NAME };
+  return { receipt, pending };
+}
+
+function canRepairHistoricalMove(state, receipt) {
+  if (!receipt || receipt.status !== undefined) return false;
+  const pending = { ...receipt, status: 'pending' };
+  if (!isPendingReceipt(pending)) return false;
+  // A published migration may have refreshed templates before replacing the
+  // legacy launcher. Its original manifest still owns that launcher.
+  if (hasHistoricalGeneration(state.dir, receipt, '.planning')) return true;
+  const originals = new Map([[join(state.dir, RECEIPT_NAME), null]]);
+  const digest = digestLegacyTree(state.dir, originals);
+  return matchesLegacyTree({ ...state, detectedInitVersion: 'v1.1' }, pending, digest);
 }
 
 function hasLegacyLauncher(workDir) {
@@ -209,12 +247,12 @@ function stoppedOwner(owner) {
 
 function pendingOwnerStopped(state, marker) {
   if (marker.owner) return stoppedOwner(marker.owner);
-  if (!marker.stat.isDirectory() || process.platform !== 'linux' || marker.stat.uid !== process.geteuid()) return false;
+  if (process.platform !== 'linux' || marker.stat.uid !== process.geteuid()) return false;
   if (readlinkSync('/proc/self') !== String(process.pid)) return false;
 
-  // The old publisher's exclusive marker contains no PID after publication.
-  // Refuse if a same-user CLI can be targeting this workspace, or its
-  // process context cannot be read to rule that out.
+  // An ownerless claim cannot establish process identity. Refuse if a
+  // same-user CLI can target this workspace, or its process context cannot
+  // be read to rule that out.
   const root = realpathSync(state.root);
   for (const pid of readdirSync('/proc')) {
     if (!/^[1-9]\d*$/.test(pid) || Number(pid) === process.pid) continue;
@@ -231,6 +269,27 @@ function pendingOwnerStopped(state, marker) {
     }
   }
   return true;
+}
+
+function findStoppedLegacyProbes(state, directories) {
+  const probes = [];
+  // Older releases probed recovery storage at the workspace root before
+  // acquiring a claim. Only a stopped publisher's empty probe can be removed.
+  try {
+    for (const name of directories) {
+      if (!OLD_PROBE_DIRECTORY.test(name)) continue;
+      const path = join(state.root, name);
+      const stat = lstatSync(path, { throwIfNoEntry: false });
+      if (stat?.isDirectory() && stat.uid === process.geteuid()
+        && (stat.mode & 0o777) === 0o700 && readdirSync(path).length === 0) {
+        probes.push({ name, path, stat });
+      }
+    }
+    return probes.length > 0 && pendingOwnerStopped(state, probes[0]) ? probes : [];
+  } catch {
+    // Unreadable probe or process evidence cannot establish a stopped publisher.
+    return [];
+  }
 }
 
 function legacyMigrationTargetsWorkspace(root, processDir, args) {
@@ -268,6 +327,62 @@ function readPendingRecord(path, stat) {
   return { stat, recordStat, recordPath, owner, data: JSON.parse(readFileSync(recordPath, 'utf8')) };
 }
 
+function readRetryMarker(state, path, stat) {
+  const digest = digestLegacyTree(state.legacyDir);
+  try {
+    const marker = readPendingRecord(path, stat);
+    if (!matchesLegacyTree(state, marker.data, digest)) return null;
+    return stat.isDirectory() ? marker : { ...marker, partial: true };
+  } catch {
+    // Older publishers can stop before the atomic replacement of record.json.
+    // Only the paths and byte prefixes produced by a publisher may be claimed.
+  }
+  if (stat.isFile()) {
+    const data = partialReceipt(state, digest, readFileSync(path, 'utf8'));
+    return data && { stat, recordStat: stat, recordPath: path, data, partial: true };
+  }
+  if (!stat.isDirectory()) return null;
+  const children = readdirSync(path);
+  let owner;
+  const records = [];
+  const extras = [];
+  for (const name of children) {
+    const child = join(path, name);
+    const childStat = lstatSync(child);
+    if (PROBE_DIRECTORY.test(name) && childStat.isDirectory() && readdirSync(child).length === 0) {
+      extras.push({ path: child, directory: true });
+    } else if (OWNER_TOKEN.test(name) && childStat.isFile() && !owner) {
+      owner = name;
+      if (childStat.size) records.push({ path: child, stat: childStat });
+    } else if ((name === PENDING_RECORD_FILE || PENDING_TEMP.test(name)) && childStat.isFile()) {
+      records.push({ path: child, stat: childStat });
+      if (name !== PENDING_RECORD_FILE) extras.push({ path: child });
+    } else {
+      return null;
+    }
+  }
+  let data;
+  for (const record of records) {
+    const bytes = readFileSync(record.path, 'utf8');
+    const candidate = partialReceipt(state, digest, bytes);
+    if (!candidate) return null;
+    if (!data || bytes === formatReceipt(candidate)) data = candidate;
+  }
+  data ??= pendingReceipt(state, digest, new Date().toISOString());
+  return { stat, owner, data, partial: true, extras, records };
+}
+
+function partialReceipt(state, digest, bytes) {
+  const date = /"migrated_at": "([^"]*)"/.exec(bytes)?.[1];
+  if (date && !Number.isFinite(Date.parse(date))) return null;
+  const data = pendingReceipt(state, digest, date ?? new Date().toISOString());
+  if (date) return formatReceipt(data).startsWith(bytes) ? data : null;
+  const prefix = formatReceipt(data).split(data.migrated_at)[0];
+  if (prefix.startsWith(bytes)) return data;
+  if (!bytes.startsWith(prefix)) return null;
+  return /^\d{0,4}(?:[-:.TZ\d]*)$/.test(bytes.slice(prefix.length)) ? data : null;
+}
+
 function markerMatchesReceipt(marker, receipt) {
   return isDeepStrictEqual(marker.data, { ...receipt, status: 'pending' });
 }
@@ -297,6 +412,34 @@ function claimPendingRecord(state, path, original) {
   return current;
 }
 
+function claimRetryMarker(state, path, marker) {
+  if (!marker.partial) return claimPendingRecord(state, path, marker);
+  const owner = newOwnerToken();
+  if (!owner || !pendingOwnerStopped(state, marker)
+    || !sameFileIdentity(marker.stat, lstatSync(path, { throwIfNoEntry: false }))
+    || marker.records?.some((record) => !sameFileIdentity(record.stat, lstatSync(record.path, { throwIfNoEntry: false })))) {
+    throw new Error(`Pending migration claim changed. ${MIGRATION_RECOVERY_REFUSAL}`);
+  }
+  if (!marker.stat.isDirectory()) {
+    unlinkSync(path);
+    return publishPendingRecord(path, marker.data);
+  }
+  const claimPath = join(path, owner);
+  if (marker.owner) {
+    renameSync(join(path, marker.owner), claimPath);
+  } else {
+    // The ownerless process scan excludes any other CLI targeting this root.
+    writeFileSync(claimPath, '', { flag: 'wx', mode: 0o600 });
+  }
+  writeFileAtomic(join(path, PENDING_RECORD_FILE), formatReceipt(marker.data));
+  for (const extra of marker.extras) {
+    if (extra.directory) rmdirSync(extra.path);
+    else unlinkSync(extra.path);
+  }
+  if (lstatSync(claimPath).size) writeFileSync(claimPath, '');
+  return readPendingRecord(path, lstatSync(path));
+}
+
 function removeMatchingPendingRecord(path, receipt, original) {
   const stat = lstatSync(path, { throwIfNoEntry: false });
   if (!stat) return false;
@@ -307,10 +450,18 @@ function removeMatchingPendingRecord(path, receipt, original) {
     || !sameFileIdentity(original.recordStat, lstatSync(current.recordPath, { throwIfNoEntry: false }))) {
     throw new Error('Pending migration record changed or does not match the receipt.');
   }
-  unlinkSync(current.recordPath);
-  const ownerPath = current.owner && join(path, current.owner);
-  if (ownerPath && ownerPath !== current.recordPath) unlinkSync(ownerPath);
-  if (current.recordPath !== path) rmdirSync(path);
+  if (current.recordPath === path) {
+    unlinkSync(path);
+  } else {
+    // Drop the exclusive claim in one operation. An interruption during
+    // scratch cleanup cannot leave an ambiguous empty pending directory.
+    const retired = join(dirname(path), `.workspine-migration-retired-${randomUUID()}`);
+    renameSync(path, retired);
+    syncMigrationDirectory(dirname(path));
+    unlinkSync(join(retired, basename(current.recordPath)));
+    if (current.owner && current.owner !== basename(current.recordPath)) unlinkSync(join(retired, current.owner));
+    rmdirSync(retired);
+  }
   return true;
 }
 
@@ -374,9 +525,88 @@ function pendingReceipt(state, digest, migratedAt) {
   };
 }
 
-function matchesLegacyTree(state, receipt) {
+function isPendingReceipt(receipt) {
   return typeof receipt?.migrated_at === 'string' && Number.isFinite(Date.parse(receipt.migrated_at))
-    && isDeepStrictEqual(receipt, pendingReceipt(state, digestLegacyTree(state.legacyDir), receipt.migrated_at));
+    && Number.isSafeInteger(receipt.pre_migration_entry_count)
+    && /^[a-f0-9]{64}$/.test(receipt.pre_migration_tree_sha256)
+    && isDeepStrictEqual(receipt, pendingReceipt({ detectedInitVersion: 'v1.1' }, {
+      entryCount: receipt.pre_migration_entry_count,
+      sha256: receipt.pre_migration_tree_sha256,
+    }, receipt.migrated_at));
+}
+
+function matchesLegacyTree(state, receipt, digest = digestLegacyTree(state.legacyDir)) {
+  return isPendingReceipt(receipt) && isDeepStrictEqual(receipt, pendingReceipt(state, digest, receipt.migrated_at));
+}
+
+function canResumeMigration(state, recovery, directories) {
+  if (!recovery.resumeMarker) return false;
+  const storage = migrationRecoveryDirectory(state.root, recovery.resumeMarker.data);
+  return directories.every((directory) => directory === basename(storage))
+    && !lstatSync(join(storage, 'recovery.json'), { throwIfNoEntry: false });
+}
+
+export function decideMigrationRecovery(state, recovery, directories, {
+  platform = process.platform,
+  findStoppedLegacyProbes: readStoppedProbes = findStoppedLegacyProbes,
+} = {}) {
+  if (directories === null) return { action: 'refuse', staleProbes: [] };
+  if (canResumeMigration(state, recovery, directories)) return { action: 'resume', staleProbes: [] };
+
+  const staleProbes = state.status === 'legacy_migratable' && platform === 'linux'
+    ? readStoppedProbes(state, directories) : [];
+  const hasRetained = directories.some((name) => !staleProbes.some((probe) => probe.name === name));
+  const completed = state.status === 'current' && ['complete', 'historical'].includes(recovery.receipt);
+  if ((recovery.pending && !recovery.retryMarker) || (hasRetained && !completed)) {
+    return { action: 'refuse', staleProbes: [] };
+  }
+  return { action: recovery.retryMarker || staleProbes.length ? 'retry' : 'proceed', staleProbes };
+}
+
+export function restoreInterruptedMigration(state, recovery) {
+  const directories = listMigrationRecoveryDirectories(state.root);
+  if (decideMigrationRecovery(state, recovery, directories).action !== 'resume') {
+    throw new Error(MIGRATION_RECOVERY_REFUSAL);
+  }
+  const path = join(state.root, PENDING_RECORD_NAME);
+  const marker = recovery.resumeMarker;
+  const originalRoot = lstatSync(state.dir);
+  const receiptPath = join(state.dir, RECEIPT_NAME);
+  const receipt = readMigrationReceipt(state.dir);
+  if (resolveStateDir(state.root).status !== 'current' || (receipt && !isDeepStrictEqual(receipt, marker.data))) {
+    throw new Error(MIGRATION_RECOVERY_REFUSAL);
+  }
+  const journal = createMigrationWriteJournal(state.root, writeFileAtomic);
+  journal.attach(marker.data);
+  const entries = journal.loadInterrupted();
+  const originals = new Map([[receiptPath, null]]);
+  for (const [target, entry] of entries) {
+    if (target.startsWith(`${state.dir}${sep}`)) originals.set(target, entry.backup ? entry : null);
+  }
+  const temps = readdirSync(state.dir).filter((name) => RECEIPT_TEMP.test(name)).map((name) => join(state.dir, name));
+  for (const temp of temps) {
+    if (!lstatSync(temp).isFile()) throw new Error(MIGRATION_RECOVERY_REFUSAL);
+    originals.set(temp, null);
+  }
+  const digest = digestLegacyTree(state.dir, originals);
+  if (!matchesLegacyTree({ ...state, detectedInitVersion: 'v1.1' }, marker.data, digest)) {
+    throw new Error(`The original .planning tree could not be verified. ${MIGRATION_RECOVERY_REFUSAL}`);
+  }
+  const claimed = claimPendingRecord(state, path, marker);
+  const activeRoot = lstatSync(state.dir, { throwIfNoEntry: false });
+  if (activeRoot?.dev !== originalRoot.dev || activeRoot.ino !== originalRoot.ino
+    || resolveStateDir(state.root).status !== 'current') {
+    throw new Error('Migration roots changed during recovery.');
+  }
+  journal.restore(createAtomicFileWriter({ createTempPath: journal.tempPath }));
+  journal.syncWrittenFiles();
+  journal.retireInterrupted();
+  for (const temp of temps) unlinkSync(temp);
+  if (receipt) unlinkSync(receiptPath);
+  syncMigrationDirectory(state.dir);
+  renameSync(state.dir, state.legacyDir);
+  syncMigrationDirectory(state.root);
+  removeMatchingPendingRecord(path, claimed.data, claimed);
 }
 
 export function migrateLegacyState(root, {
@@ -384,6 +614,7 @@ export function migrateLegacyState(root, {
   rename = renameSync,
   writeReceipt = writeFileAtomic,
   retryMarker,
+  prepare,
 } = {}) {
   const state = resolveStateDir(root);
   if (state.status !== 'legacy_migratable' || state.signature !== LEGACY_SIGNATURE) {
@@ -394,11 +625,16 @@ export function migrateLegacyState(root, {
   const receipt = retryMarker?.data ?? pendingReceipt(state, digestLegacyTree(state.legacyDir), now.toISOString());
   const receiptPath = join(state.dir, RECEIPT_NAME);
   const pendingPath = join(state.root, PENDING_RECORD_NAME);
+  const { action, staleProbes } = decideMigrationRecovery(state, { retryMarker }, listMigrationRecoveryDirectories(state.root));
+  if (action === 'refuse') throw new Error(MIGRATION_RECOVERY_REFUSAL);
   // Keep the exclusive record outside both roots through the move and rollback.
-  const marker = retryMarker ? claimPendingRecord(state, pendingPath, retryMarker) : publishPendingRecord(pendingPath, receipt);
-  if (retryMarker && (listMigrationRecoveryDirectories(state.root)?.length !== 0 || !matchesLegacyTree(state, receipt)
-    || !originalRootsStillPresent())) {
-    throw new Error(MIGRATION_RECOVERY_REFUSAL);
+  let marker = retryMarker ? claimRetryMarker(state, pendingPath, retryMarker) : publishPendingRecord(pendingPath, receipt);
+  if (retryMarker) {
+    const directories = listMigrationRecoveryDirectories(state.root);
+    if (!directories || directories.some((name) => !staleProbes.some((probe) => probe.name === name))
+      || !matchesLegacyTree(state, receipt) || !originalRootsStillPresent()) {
+      throw new Error(MIGRATION_RECOVERY_REFUSAL);
+    }
   }
 
   function originalRootsStillPresent() {
@@ -416,11 +652,27 @@ export function migrateLegacyState(root, {
   }
 
   try {
+    if (staleProbes.length && (!originalRootsStillPresent() || !matchesLegacyTree(state, receipt))) {
+      throw new Error(MIGRATION_RECOVERY_REFUSAL);
+    }
+    for (const probe of staleProbes) {
+      if (!sameFileIdentity(probe.stat, lstatSync(probe.path, { throwIfNoEntry: false }))) {
+        throw new Error('Legacy migration storage probe changed during retry.');
+      }
+      rmdirSync(probe.path);
+    }
+    if (prepare) {
+      prepare(pendingPath, receipt);
+      marker = readPendingRecord(pendingPath, lstatSync(pendingPath));
+    }
     if (!retryMarker && !originalRootsStillPresent()) {
       throw new Error('Migration refused because the planning roots changed before the move.');
     }
+    syncMigrationDirectory(pendingPath);
+    syncMigrationDirectory(state.root);
     rename(state.legacyDir, state.dir);
     moved = true;
+    syncMigrationDirectory(state.root);
     try {
       writeReceipt(receiptPath, formatReceipt(receipt));
     } catch (error) {

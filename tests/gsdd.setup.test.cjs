@@ -333,7 +333,7 @@ describe('gsdd setup facade', () => {
       import { resolve } from 'node:path';
       const { mkdtempSync, renameSync } = fs;
       fs.mkdtempSync = (prefix, ...args) => {
-        if (prefix === resolve('.workspine-recovery-')) throw new Error('Injected recovery storage denial');
+        if (prefix === resolve('.workspine-migration-pending.json', 'probe-')) throw new Error('Injected recovery storage denial');
         return mkdtempSync(prefix, ...args);
       };
       fs.renameSync = (source, destination) => {
@@ -808,7 +808,8 @@ describe('gsdd setup facade', () => {
     ['pending receipt publication', ['.work', 'migration-receipt.json']],
   ]) {
     for (const args of [['setup', '--migrate', '--yes'], ['init', '--migrate'], ['update']]) {
-      test(`${args[0]} refuses a migration interrupted immediately after ${phase}`, async () => {
+      const resumes = args.includes('--migrate');
+      test(`${args[0]} ${resumes ? 'resumes' : 'refuses'} a migration interrupted immediately after ${phase}`, async () => {
         const bytes = Buffer.from([0, 1, 13, 10, 255]);
         const initialized = await runCliAsMain(tmpDir, ['setup', '--yes']);
         assert.strictEqual(initialized.exitCode, 0, initialized.output);
@@ -844,6 +845,14 @@ describe('gsdd setup facade', () => {
 
         const before = snapshotTree(tmpDir);
         const retry = await runCliAsMain(tmpDir, args);
+        if (resumes) {
+          assert.strictEqual(retry.exitCode, 0, retry.output);
+          assert.match(retry.output, /Setup complete/);
+          assert.ok(!fs.existsSync(legacy));
+          assert.deepStrictEqual(fs.readFileSync(path.join(work, 'consumer.bin')), bytes);
+          assert.strictEqual(JSON.parse(fs.readFileSync(path.join(work, 'migration-receipt.json'), 'utf8')).status, 'complete');
+          return;
+        }
         assert.strictEqual(retry.exitCode, 1, retry.output);
         assert.match(retry.stderr, /A previous migration to \.work\/ did not finish.*workspine health/);
         assert.doesNotMatch(retry.stdout, /state already exists|Setup complete|Repository update complete/);
@@ -879,20 +888,20 @@ describe('gsdd setup facade', () => {
           && JSON.parse(fs.readFileSync(destination, 'utf8')).status === 'complete') process.exit(73);
       };
     `],
-    ['backup cleanup', 73, `
-      const { rmSync } = fs;
-      fs.rmSync = (target, options) => {
-        rmSync(target, options);
-        if (basename(target).startsWith('.workspine-recovery-')) process.exit(73);
+    ['backup archive publication', 73, `
+      const { renameSync } = fs;
+      fs.renameSync = (source, destination) => {
+        renameSync(source, destination);
+        if (basename(destination).startsWith('.workspine-migration-originals-')) process.exit(73);
       };
     `],
-    ['a failed marker unlink', 1, `
-      const { unlinkSync } = fs;
-      fs.unlinkSync = (target) => {
-        if (target === resolve(${JSON.stringify(pendingMarker)}) || target === resolve(${JSON.stringify(pendingMarker)}, 'record.json')) {
-          throw Object.assign(new Error('Injected marker unlink denial'), { code: 'EACCES' });
+    ['a failed marker retirement', 1, `
+      const { renameSync } = fs;
+      fs.renameSync = (source, destination) => {
+        if (source === resolve(${JSON.stringify(pendingMarker)})) {
+          throw Object.assign(new Error('Injected marker retirement denial'), { code: 'EACCES' });
         }
-        return unlinkSync(target);
+        return renameSync(source, destination);
       };
     `],
   ]) {
@@ -953,7 +962,10 @@ describe('gsdd setup facade', () => {
       const unreadable = kind === 'unreadable non-empty';
       for (const retainedRecovery of [false, true]) {
         const recovery = retainedRecovery ? ' with retained recovery' : '';
-        test(`${args.join(' ')} preserves the ${kind} pending marker beside untouched legacy state${recovery}`, {
+        const retryable = process.platform === 'linux' && args.includes('--migrate') && !retainedRecovery
+          && (kind === 'zero-byte' || kind === 'empty directory');
+        const action = retryable && !args.includes('--dry-run') ? 'replaces' : 'preserves';
+        test(`${args.join(' ')} ${action} the ${kind} pending marker beside untouched legacy state${recovery}`, {
           skip: unreadable && (process.platform !== 'linux' || process.getuid?.() === 0),
         }, async () => {
           writeFile(path.join(tmpDir, '.planning', 'config.json'), '{"initVersion":"v1.1"}');
@@ -969,6 +981,18 @@ describe('gsdd setup facade', () => {
           try {
             if (unreadable) assert.throws(() => fs.readFileSync(marker), { code: 'EACCES' });
             const result = await runCliAsMain(tmpDir, args);
+            if (retryable) {
+              assert.strictEqual(result.exitCode, 0, result.output);
+              if (args.includes('--dry-run')) {
+                assert.match(result.output, /setup \(dry run\)/i);
+                assert.deepStrictEqual(snapshotTree(tmpDir), before);
+              } else {
+                assert.ok(!fs.existsSync(marker));
+                assert.deepStrictEqual(fs.readFileSync(path.join(tmpDir, '.work', 'consumer.bin')), Buffer.from([0, 1, 13, 10, 255]));
+                assert.strictEqual(JSON.parse(fs.readFileSync(path.join(tmpDir, '.work', 'migration-receipt.json'), 'utf8')).status, 'complete');
+              }
+              return;
+            }
             assert.strictEqual(result.exitCode, 1, result.output);
             assert.doesNotMatch(result.output, /Removed stale migration record/);
             assert.deepStrictEqual(fs.lstatSync(marker, { throwIfNoEntry: false })?.ino, original.ino);
