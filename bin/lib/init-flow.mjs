@@ -371,7 +371,7 @@ export function createCmdInit(ctx) {
         });
         preflightPlanningCliHelpersReadOnly(legacyCtx);
         validateMigrationDestinations({ ...legacyCtx, briefSource });
-        migrationWrites = createMigrationWriteJournal(initCtx.cwd, writeFileAtomic);
+        migrationWrites = createMigrationWriteJournal(initCtx.cwd, state.dir, writeFileAtomic);
         migration = migrateLegacyState(initCtx.cwd);
       } catch (error) {
         console.error(`ERROR: Legacy state migration failed: ${error.message}`);
@@ -387,6 +387,7 @@ export function createCmdInit(ctx) {
       }
     }
 
+    let recoveryRoot = state.dir;
     try {
       if (migration) {
         initCtx = contextAtWorkspaceRoot(initCtx, initCtx.cwd);
@@ -402,24 +403,42 @@ export function createCmdInit(ctx) {
         parsedTools,
         isAuto,
       });
-      const initialize = () => initializeWorkspace(initCtx, { interactiveSession, isAuto, promptApi, briefSource });
-      const completed = await (migration ? migrationWrites.run(initialize) : initialize());
-      if (completed || !migration) return;
+      const initialize = () => initializeWorkspace(initCtx, {
+        interactiveSession, isAuto, promptApi, briefSource, isMigration: Boolean(migration),
+      });
+      await (migration ? migrationWrites.run(initialize) : initialize());
     } catch (error) {
       if (!migration) throw error;
       console.error(`ERROR: Legacy state migration failed: ${error.message}`);
+      process.exitCode = 1;
+      try {
+        migration.rollback(migrationWrites.restore);
+      } catch (rollbackError) {
+        console.error(`ERROR: Migration rollback failed: ${rollbackError.message}`);
+        try {
+          migrationWrites.retain(error, rollbackError);
+        } catch (noteError) {
+          console.error(`ERROR: Could not write the migration recovery note: ${noteError.message}`);
+        }
+        if (migrationWrites.recoveryDirectory) {
+          console.error(`Migration recovery files are in ${migrationWrites.recoveryDirectory}`);
+        }
+        return;
+      }
+      recoveryRoot = state.legacyDir;
+      console.error('Restored .planning/. Resolve the error and retry migration.');
     }
 
-    process.exitCode = 1;
-    try {
-      migration.rollback(migrationWrites.restore);
-      console.error('Restored .planning/. Resolve the error and retry migration.');
-    } catch (error) {
-      console.error(`ERROR: Migration rollback failed: ${error.message}`);
+    if (migration) {
+      try {
+        migrationWrites.discard(recoveryRoot);
+      } catch (error) {
+        console.error(`WARNING: Could not remove migration recovery files: ${error.message}`);
+      }
     }
   };
 
-  async function initializeWorkspace(initCtx, { interactiveSession, isAuto, promptApi, briefSource }) {
+  async function initializeWorkspace(initCtx, { interactiveSession, isAuto, promptApi, briefSource, isMigration }) {
     const { planningDir, stateDirName } = initCtx;
 
     const existed = existsSync(planningDir);
@@ -432,6 +451,7 @@ export function createCmdInit(ctx) {
         preselectedConfig: interactiveSession.config,
       });
     } catch (error) {
+      if (isMigration) throw error;
       console.error(`ERROR: ${error.message}`);
       process.exitCode = 1;
       return false;
@@ -453,7 +473,7 @@ export function createCmdInit(ctx) {
       preflightPlanningCliHelpersReadOnly(initCtx);
       applyAdapterRecovery(adapterPlan);
     } catch (error) {
-      if (String(error?.message || error).startsWith('Refusing to write generated runtime helper')) {
+      if (isMigration || String(error?.message || error).startsWith('Refusing to write generated runtime helper')) {
         throw error;
       }
       console.error(`ERROR: ${error.message}`);

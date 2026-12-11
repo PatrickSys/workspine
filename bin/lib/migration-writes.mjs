@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
-import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 const activeJournal = new AsyncLocalStorage();
 
@@ -33,8 +34,15 @@ export function mkdirSync(path, options) {
 
 // Capture the original state of each destination when its writer runs. An
 // unchanged generated file never enters the journal, regardless of its mode.
-export function createMigrationWriteJournal(root, replaceFile) {
+export function createMigrationWriteJournal(root, workDir, replaceFile) {
   const entries = new Map();
+  const backups = new Map();
+  const localDir = join(workDir, '.local');
+  let createdLocalDir = false;
+  let recoveryDirectory;
+
+  const workspacePath = (path) => relative(root, path).split(sep).join('/');
+  const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
 
   function inspect(path, directory) {
     const stat = fs.lstatSync(path, { throwIfNoEntry: false });
@@ -59,12 +67,49 @@ export function createMigrationWriteJournal(root, replaceFile) {
     return missing;
   }
 
+  function ensureRecoveryDirectory() {
+    missingDirectories(workDir);
+    if (!recoveryDirectory) {
+      if (!inspect(localDir, true)) {
+        fs.mkdirSync(localDir, { mode: 0o700 });
+        createdLocalDir = true;
+      }
+      recoveryDirectory = fs.mkdtempSync(join(localDir, 'migration-recovery-'));
+      // Rollback can restore a .gitignore that predates the .work/.local rule.
+      fs.writeFileSync(join(recoveryDirectory, '.gitignore'), '*\n', { flag: 'wx' });
+    }
+    return recoveryDirectory;
+  }
+
+  function readBackup({ backup, size, sha256 }) {
+    const bytes = fs.readFileSync(join(recoveryDirectory, backup));
+    if (bytes.length !== size || hash(bytes) !== sha256) {
+      throw new Error(`Migration recovery copy failed verification: ${backup}`);
+    }
+    return bytes;
+  }
+
+  function saveOriginal(path, mode) {
+    const saved = backups.get(path);
+    if (saved) return saved;
+
+    const bytes = fs.readFileSync(path);
+    const backup = `files/${workspacePath(path)}`;
+    const destination = join(ensureRecoveryDirectory(), backup);
+    fs.mkdirSync(dirname(destination), { recursive: true });
+    activeJournal.exit(() => replaceFile(destination, bytes));
+    const entry = { backup, size: bytes.length, sha256: hash(bytes), mode };
+    readBackup(entry);
+    backups.set(path, entry);
+    return entry;
+  }
+
   const journal = {
     write(path, operation, atomic) {
       missingDirectories(dirname(path));
       const previous = entries.get(path);
       const stat = inspect(path, false);
-      const entry = previous ?? (stat ? { bytes: fs.readFileSync(path), mode: stat.mode } : {});
+      const entry = previous ?? (stat ? saveOriginal(path, stat.mode) : {});
       // In-place writes may have changed bytes even if they throw. An atomic
       // replacement or unlink only changes the destination on success.
       if (!atomic) entries.set(path, entry);
@@ -90,19 +135,42 @@ export function createMigrationWriteJournal(root, replaceFile) {
 
   return {
     run: (initialize) => activeJournal.run(journal, initialize),
+    get recoveryDirectory() { return recoveryDirectory; },
+    retain(firstError, rollbackError) {
+      const directory = ensureRecoveryDirectory();
+      const files = [...backups].map(([path, { backup, size, sha256, mode }]) => ({
+        original: workspacePath(path), backup, size, sha256, mode,
+      }));
+      replaceFile(join(directory, 'recovery.json'), `${JSON.stringify({
+        firstError: firstError.message,
+        rollbackError: rollbackError.message,
+        files,
+      }, null, 2)}\n`);
+    },
+    discard(stateDir) {
+      if (!recoveryDirectory && !createdLocalDir) return;
+      const local = join(stateDir, '.local');
+      missingDirectories(local);
+      if (recoveryDirectory) {
+        // A successful reverse rename moved the recovery directory with the state.
+        fs.rmSync(join(stateDir, relative(workDir, recoveryDirectory)), { recursive: true, force: true });
+      }
+      if (createdLocalDir && fs.readdirSync(local).length === 0) fs.rmdirSync(local);
+    },
     restore() {
       const errors = [];
       for (const [path, entry] of [...entries].reverse()) {
         try {
           missingDirectories(dirname(path));
           const stat = inspect(path, entry.directory);
-          if (entry.bytes) {
-            if (!stat || !fs.readFileSync(path).equals(entry.bytes)) {
+          if (entry.backup) {
+            const original = readBackup(entry);
+            if (!stat || !fs.readFileSync(path).equals(original)) {
               if (!stat || entry.replaced) {
-                replaceFile(path, entry.bytes);
+                replaceFile(path, original);
               } else {
                 if (stat.mode !== entry.mode) fs.chmodSync(path, entry.mode);
-                fs.writeFileSync(path, entry.bytes);
+                fs.writeFileSync(path, original);
               }
             }
             if (fs.lstatSync(path).mode !== entry.mode) fs.chmodSync(path, entry.mode);

@@ -284,7 +284,75 @@ describe('gsdd setup facade', () => {
     assert.deepStrictEqual(fs.readFileSync(path.join(work, 'phases', '01-pilot', 'PLAN.md')), plan);
     assert.ok(fs.existsSync(path.join(work, 'migration-receipt.json')));
     assert.ok(fs.existsSync(path.join(work, 'generation-manifest.json')));
+    assert.ok(!fs.existsSync(path.join(work, '.local')), 'success must remove the temporary recovery files');
     assert.match(fs.readFileSync(gitignore, 'utf8'), /^\.work\/\.local\/$/m);
+  });
+
+  test('migration retains the original brief on disk when rollback cannot restore it', () => {
+    const legacy = path.join(tmpDir, '.planning');
+    const work = path.join(tmpDir, '.work');
+    const original = Buffer.from([0, 1, 13, 10, 255]);
+    const replacement = '# Replacement brief\n';
+    const manifest = JSON.stringify({
+      templates: { delegates: {}, research: {}, codebase: {}, brownfieldChange: {}, root: {} },
+      roles: {},
+    });
+    writeFile(path.join(legacy, 'config.json'), '{"initVersion":"v1.1"}');
+    writeFile(path.join(legacy, 'generation-manifest.json'), manifest);
+    writeFile(path.join(legacy, 'PROJECT_BRIEF.md'), original);
+    writeFile(path.join(tmpDir, 'replacement.md'), replacement);
+
+    const failManifestAndRestore = `
+      import fs from 'node:fs';
+      import { syncBuiltinESMExports } from 'node:module';
+      import { resolve } from 'node:path';
+      const { renameSync, writeFileSync } = fs;
+      let manifestFailed = false;
+      fs.renameSync = (source, destination) => {
+        if (destination === resolve('.planning')) {
+          throw new Error('Unexpected reverse rename after failed restoration');
+        }
+        if (destination === resolve('.work', 'generation-manifest.json')) {
+          manifestFailed = true;
+          throw new Error('Injected EPERM writing the generation manifest');
+        }
+        return renameSync(source, destination);
+      };
+      fs.writeFileSync = (target, ...args) => {
+        if (manifestFailed && target === resolve('.work', 'PROJECT_BRIEF.md')) {
+          throw new Error('Injected EPERM restoring the project brief');
+        }
+        return writeFileSync(target, ...args);
+      };
+      syncBuiltinESMExports();
+    `;
+    const interrupted = runInstalled(path.join(ROOT, 'bin', 'gsdd.mjs'), tmpDir,
+      ['init', '--migrate', '--auto', '--tools', 'agents', '--brief', 'replacement.md'], {
+        NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent(failManifestAndRestore)}`,
+      });
+    const { stderr } = interrupted;
+    const firstError = 'Injected EPERM writing the generation manifest';
+    const restoreError = 'Injected EPERM restoring the project brief';
+    assert.strictEqual(interrupted.status, 1, interrupted.stdout + stderr);
+    assert.match(stderr, /Legacy state migration failed: Injected EPERM writing the generation manifest/);
+    assert.match(stderr, /Migration rollback failed: Injected EPERM restoring the project brief/);
+    assert.ok(stderr.indexOf(firstError) < stderr.indexOf(restoreError), stderr);
+    assert.doesNotMatch(stderr, /Unexpected reverse rename/);
+    assert.ok(!fs.existsSync(legacy));
+    assert.ok(fs.existsSync(path.join(work, 'migration-receipt.json')));
+    assert.strictEqual(fs.readFileSync(path.join(work, 'generation-manifest.json'), 'utf8'), manifest);
+    assert.strictEqual(fs.readFileSync(path.join(work, 'PROJECT_BRIEF.md'), 'utf8'), replacement);
+
+    const recovery = stderr.match(/^Migration recovery files are in (.+)$/m);
+    assert.ok(recovery, stderr);
+    assert.strictEqual(path.dirname(recovery[1]), path.join(work, '.local'));
+    const note = JSON.parse(fs.readFileSync(path.join(recovery[1], 'recovery.json'), 'utf8'));
+    assert.strictEqual(note.firstError, firstError);
+    assert.strictEqual(note.rollbackError, restoreError);
+    const brief = note.files.find((file) => file.original === '.work/PROJECT_BRIEF.md');
+    assert.ok(brief);
+    assert.strictEqual(brief.size, original.length);
+    assert.deepStrictEqual(fs.readFileSync(path.join(recovery[1], brief.backup)), original);
   });
 
   test('migration atomically replaces a read-only generation manifest', (t) => {
