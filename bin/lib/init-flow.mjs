@@ -37,7 +37,13 @@ import {
 } from './init-runtime.mjs';
 import { createInitPromptApi } from './init-prompts.mjs';
 import { createAdapterRegistry } from '../adapters/index.mjs';
-import { findPendingMigrationRecord, migrateLegacyState, MIGRATION_RECOVERY_REFUSAL } from './state-migration.mjs';
+import {
+  clearStaleMigrationRecord,
+  inspectMigrationRecovery,
+  migrateLegacyState,
+  MIGRATION_RECOVERY_REFUSAL,
+  recordHistoricalMigrationCompletion,
+} from './state-migration.mjs';
 import { resolveStateDir, stateAuthorityGate, MIGRATION_COMMAND } from './state-dir.mjs';
 import { resolveWorkspaceContext } from './workspace-root.mjs';
 import { ensureWorkStructure, getWorkPaths, WORK_STRUCTURE_DIRECTORIES, WORK_STRUCTURE_FILES } from './work-context.mjs';
@@ -263,8 +269,8 @@ export function preflightLocalUpdateRepair(ctx) {
   }
 }
 
-function checkMigrationRecovery(state) {
-  if (findPendingMigrationRecord(state)) return MIGRATION_RECOVERY_REFUSAL;
+function checkMigrationRecovery(state, recovery) {
+  if (recovery.pending) return MIGRATION_RECOVERY_REFUSAL;
   const directories = listMigrationRecoveryDirectories(state.root);
   if (directories === null) return `${migrationRecoveryListingError(state.root)} No files were written.`;
   if (directories.length > 0) {
@@ -337,7 +343,8 @@ export function createCmdInit(ctx) {
     }
 
     let state = resolveStateDir(initCtx.cwd);
-    const recoveryError = checkMigrationRecovery(state);
+    const recovery = inspectMigrationRecovery(state);
+    const recoveryError = checkMigrationRecovery(state, recovery);
     if (recoveryError) {
       console.error(`ERROR: ${recoveryError}`);
       process.exitCode = 1;
@@ -402,6 +409,7 @@ export function createCmdInit(ctx) {
         process.exitCode = 1;
         return;
       }
+      clearStaleMigrationRecord(state, recovery);
     }
 
     let initializedConfig;
@@ -421,7 +429,7 @@ export function createCmdInit(ctx) {
         isAuto,
       });
       const initialize = () => initializeWorkspace(initCtx, {
-        interactiveSession, isAuto, promptApi, briefSource, isMigration: Boolean(migration),
+        interactiveSession, isAuto, promptApi, briefSource, isMigration: Boolean(migration), recovery,
       });
       const selectedConfig = await (migration ? migrationWrites.run(initialize) : initialize());
       migration?.complete();
@@ -465,7 +473,7 @@ export function createCmdInit(ctx) {
     if (initializedConfig) printInitializationSuccess(initializedConfig, interactiveSession);
   };
 
-  async function initializeWorkspace(initCtx, { interactiveSession, isAuto, promptApi, briefSource, isMigration }) {
+  async function initializeWorkspace(initCtx, { interactiveSession, isAuto, promptApi, briefSource, isMigration, recovery }) {
     const { planningDir, stateDirName } = initCtx;
 
     const existed = existsSync(planningDir);
@@ -498,6 +506,7 @@ export function createCmdInit(ctx) {
         stateDirName,
       });
       preflightPlanningCliHelpersReadOnly(initCtx);
+      recordHistoricalMigrationCompletion(planningDir, recovery);
       applyAdapterRecovery(adapterPlan);
     } catch (error) {
       if (isMigration || String(error?.message || error).startsWith('Refusing to write generated runtime helper')) {
@@ -605,14 +614,16 @@ export function createCmdUpdate(ctx) {
       return;
     }
     const state = resolveStateDir(ctx.cwd);
-    const refusal = checkMigrationRecovery(state) ?? stateAuthorityGate(state).message;
+    const isDry = updateArgs.includes('--dry-run') || updateArgs.includes('--dry');
+    const recovery = inspectMigrationRecovery(state);
+    const refusal = checkMigrationRecovery(state, recovery) ?? stateAuthorityGate(state).message;
     if (refusal) {
       console.error(`ERROR: ${refusal}`);
       printRepoUpdateBoundary(ctx, { failed: true });
       process.exitCode = 1;
       return;
     }
-    const isDry = updateArgs.includes('--dry-run') || updateArgs.includes('--dry');
+    if (!isDry) clearStaleMigrationRecord(state, recovery);
     // Ordinary update is the one manifest-owned reconciliation route. Selectors were an unsafe
     // partial-update escape hatch: templates, helpers, skills, and every owned adapter move
     // together through the existing preflight/writer seams.
@@ -675,7 +686,10 @@ export function createCmdUpdate(ctx) {
         ? planTemplateRefresh({ ...ctx, isDry })
         : null;
       preflightPlanningCliHelpersReadOnly(ctx);
-      if (!isDry) applyAdapterRecovery(adapterPlan);
+      if (!isDry) {
+        recordHistoricalMigrationCompletion(planningDir, recovery);
+        applyAdapterRecovery(adapterPlan);
+      }
       if (templatePlan) templateOwnership = applyTemplateRefresh(templatePlan, { isDry });
     } catch (error) {
       if (String(error?.message || error).startsWith('Refusing to write generated runtime helper')) {

@@ -61,6 +61,28 @@ describe('same-parent legacy state migration', () => {
     });
   });
 
+  for (const [kind, createMarker] of [
+    ['an empty directory', (marker) => fs.mkdirSync(marker)],
+    ['a directory with a live record', (marker) => {
+      fs.mkdirSync(marker);
+      fs.writeFileSync(path.join(marker, 'record.json'), '{"status":"pending"}');
+    }],
+    ['a pending file', (marker) => fs.writeFileSync(marker, '{"status":"pending"}')],
+  ]) {
+    test(`pending record publication refuses to replace ${kind}`, async () => {
+      const { migrateLegacyState } = await loadMigration();
+      writeLegacyTree(tmp);
+      const marker = path.join(tmp, '.workspine-migration-pending.json');
+      createMarker(marker);
+      const before = snapshot(tmp);
+      const original = fs.lstatSync(marker);
+
+      assert.throws(() => migrateLegacyState(tmp), { code: 'EEXIST' });
+      assert.strictEqual(fs.lstatSync(marker).ino, original.ino);
+      assert.deepStrictEqual(snapshot(tmp), before);
+    });
+  }
+
   test('receipt failure rolls the rename back before any later write', async () => {
     const { migrateLegacyState } = await loadMigration();
     const legacy = writeLegacyTree(tmp);
