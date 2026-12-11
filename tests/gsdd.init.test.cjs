@@ -3112,7 +3112,7 @@ describe('gsdd init and update', () => {
 //
 // Every case here was chosen from a measured incident, not from imagination:
 //
-//   - A hollow `C:/Users/bitaz/.git` holding only `info/exclude` made the developer's home
+//   - A hollow `~/.git` holding only `info/exclude` made the developer's home
 //     directory look like a Git project. `git rev-parse` refused it three ways; `hasGitMarker`
 //     accepted it on `isDirectory()` alone. Every Workspine command run from any non-Git directory
 //     beneath it therefore initialised a workspace in the home directory, exit 0, silently. Proven
@@ -3208,7 +3208,7 @@ describe('root admission and containment', () => {
     }
     watch(root);
 
-    // Measured escape targets, by exact path. `C:/Users/bitaz/.work` was created by exactly this
+    // Measured escape targets, by exact path. `~/.work` was created by exactly this
     // class of defect on 2026-08-11 and recreated on 2026-08-23. Only the workspace markers are
     // watched here, and only shallowly: a deep walk of a real home directory reads unrelated live
     // trees such as `.claude/`, whose contents change during the run and can contain dangling links.
