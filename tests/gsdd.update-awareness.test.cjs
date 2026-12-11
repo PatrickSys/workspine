@@ -5,11 +5,13 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
+const { setTimeout: delay } = require('node:timers/promises');
 const { pathToFileURL } = require('node:url');
 const {
   advanceUpstream,
   cleanup,
   createTempProject,
+  git,
   initTrackedWorkspace,
   readJson,
   runCliAsMain,
@@ -199,6 +201,83 @@ test('stale refusal runs before update awareness fetches or writes its cache', a
       observations: { scaffold: [1, true], 'phase-status': [1, true], remember: [1, true] },
     });
   });
+});
+
+async function workspaceWithSlowFsmonitor(t) {
+  const root = createTempProject();
+  const started = path.join(root, 'fsmonitor-started');
+  const done = path.join(root, 'fsmonitor-done');
+  const count = (marker) => fs.existsSync(marker) ? fs.readFileSync(marker, 'utf8').trimEnd().split('\n').length : 0;
+  t.after(async () => {
+    const deadline = performance.now() + 8000;
+    while (count(done) < count(started) && performance.now() < deadline) await delay(50);
+    assert.equal(count(done), count(started), 'every fsmonitor hook must finish before cleanup');
+    await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 5 });
+  });
+
+  await initTrackedWorkspace(root);
+  const hook = path.join(root, 'slow-fsmonitor.sh').replaceAll('\\', '/');
+  const shellPath = (file) => `'${file.replaceAll('\\', '/').replaceAll("'", "'\\''")}'`;
+  fs.writeFileSync(hook, [
+    '#!/bin/sh',
+    `echo started >> ${shellPath(started)}`,
+    'cd /',
+    'sleep 4',
+    `echo done >> ${shellPath(done)}`,
+    'exit 1',
+    '',
+  ].join('\n'), { mode: 0o755 });
+  git(root, ['config', 'core.fsmonitor', shellPath(hook)]);
+  // Use one protocol so a failed hook is not retried during cleanup.
+  git(root, ['config', 'core.fsmonitorHookVersion', '2']);
+  return { root, started, cachePath: path.join(root, CACHE_RELATIVE) };
+}
+
+test('fresh update-awareness cache skips the checkout freshness scan', async (t) => {
+  const { root, started, cachePath } = await workspaceWithSlowFsmonitor(t);
+  const { maybeShowUpdateNotice } = await loadUpdateAwareness();
+  const now = new Date();
+  const previous = Buffer.from(JSON.stringify({
+    schema: 1,
+    checkedAt: new Date(now.getTime() - 60000).toISOString(),
+    status: 'available',
+    latestVersion: PACKAGE_VERSION,
+    error: null,
+  }));
+  fs.mkdirSync(path.dirname(cachePath), { recursive: true });
+  fs.writeFileSync(cachePath, previous);
+  let fetchCalls = 0;
+  const result = await maybeShowUpdateNotice({
+    cwd: root, command: 'remember', packageVersion: PACKAGE_VERSION, now: () => now, env: {},
+    fetchImpl: async () => { fetchCalls += 1; return fakeResponse(`{"version":"${PACKAGE_VERSION}"}`); },
+  });
+
+  assert.equal(result.checked, false);
+  assert.equal(fetchCalls, 0);
+  assert.deepEqual(fs.readFileSync(cachePath), previous);
+  assert.equal(fs.existsSync(started), false, 'fresh cache must skip git status');
+});
+
+test('slow freshness scan stays within the notice budget and writes nothing', async (t) => {
+  const { root, started, cachePath } = await workspaceWithSlowFsmonitor(t);
+  const { maybeShowUpdateNotice, REQUEST_TIMEOUT_MS } = await loadUpdateAwareness();
+  const localDir = path.dirname(cachePath);
+  const hadLocalDir = fs.existsSync(localDir);
+  assert.equal(fs.existsSync(cachePath), false);
+  let fetchCalls = 0;
+  const before = performance.now();
+  const result = await maybeShowUpdateNotice({
+    cwd: root, command: 'remember', packageVersion: PACKAGE_VERSION, env: {},
+    fetchImpl: async () => { fetchCalls += 1; return fakeResponse(`{"version":"${PACKAGE_VERSION}"}`); },
+  });
+  const elapsed = performance.now() - before;
+
+  assert.equal(fs.existsSync(started), true, 'git status must reach the slow hook');
+  assert.ok(elapsed < REQUEST_TIMEOUT_MS + 500, `returned after ${Math.round(elapsed)}ms`);
+  assert.equal(result.checked, false);
+  assert.equal(fetchCalls, 0);
+  assert.equal(fs.existsSync(localDir), hadLocalDir);
+  assert.equal(fs.existsSync(cachePath), false);
 });
 
 describe('bounded update awareness', () => {
