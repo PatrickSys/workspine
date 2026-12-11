@@ -7,7 +7,14 @@ const activeJournal = new AsyncLocalStorage();
 const RECOVERY_PREFIX = '.workspine-recovery-';
 
 export function listMigrationRecoveryDirectories(root) {
-  return fs.readdirSync(root, { withFileTypes: true })
+  let entries;
+  try {
+    entries = fs.readdirSync(root, { withFileTypes: true });
+  } catch (error) {
+    if (['EACCES', 'EPERM', 'ENOENT'].includes(error?.code)) return [];
+    throw error;
+  }
+  return entries
     .filter((entry) => entry.isDirectory() && entry.name.startsWith(RECOVERY_PREFIX))
     .map((entry) => entry.name)
     .sort();
