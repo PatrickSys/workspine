@@ -37,7 +37,7 @@ import {
 } from './init-runtime.mjs';
 import { createInitPromptApi } from './init-prompts.mjs';
 import { createAdapterRegistry } from '../adapters/index.mjs';
-import { migrateLegacyState } from './state-migration.mjs';
+import { findPendingMigrationRecord, migrateLegacyState, MIGRATION_RECOVERY_REFUSAL } from './state-migration.mjs';
 import { resolveStateDir, stateAuthorityGate, MIGRATION_COMMAND } from './state-dir.mjs';
 import { resolveWorkspaceContext } from './workspace-root.mjs';
 import { ensureWorkStructure, getWorkPaths, WORK_STRUCTURE_DIRECTORIES, WORK_STRUCTURE_FILES } from './work-context.mjs';
@@ -263,9 +263,10 @@ export function preflightLocalUpdateRepair(ctx) {
   }
 }
 
-function checkMigrationRecovery(root) {
-  const directories = listMigrationRecoveryDirectories(root);
-  if (directories === null) return `${migrationRecoveryListingError(root)} No files were written.`;
+function checkMigrationRecovery(state) {
+  if (findPendingMigrationRecord(state)) return MIGRATION_RECOVERY_REFUSAL;
+  const directories = listMigrationRecoveryDirectories(state.root);
+  if (directories === null) return `${migrationRecoveryListingError(state.root)} No files were written.`;
   if (directories.length > 0) {
     console.error(`WARNING: Retained migration recovery directories: ${directories.join(', ')}. Run \`npx -y workspine health\` for details.`);
   }
@@ -335,13 +336,13 @@ export function createCmdInit(ctx) {
       return;
     }
 
-    const recoveryError = checkMigrationRecovery(initCtx.cwd);
+    let state = resolveStateDir(initCtx.cwd);
+    const recoveryError = checkMigrationRecovery(state);
     if (recoveryError) {
       console.error(`ERROR: ${recoveryError}`);
       process.exitCode = 1;
       return;
     }
-    let state = resolveStateDir(initCtx.cwd);
     const promptApi = ctx.initPromptApi || createInitPromptApi();
     let interactiveSession;
     let migrationWrites;
@@ -451,6 +452,13 @@ export function createCmdInit(ctx) {
         migrationWrites.discard();
       } catch (error) {
         console.error(`WARNING: Could not remove migration recovery files: ${String(error?.message ?? error)}`);
+      }
+      try {
+        migration.releasePendingRecord();
+      } catch (error) {
+        console.error(`ERROR: Could not remove the pending migration record: ${String(error?.message ?? error)}. Run \`npx -y workspine health\` for details.`);
+        process.exitCode = 1;
+        return;
       }
     }
 
@@ -596,7 +604,8 @@ export function createCmdUpdate(ctx) {
       process.exitCode = 1;
       return;
     }
-    const refusal = checkMigrationRecovery(ctx.cwd) ?? stateAuthorityGate(resolveStateDir(ctx.cwd)).message;
+    const state = resolveStateDir(ctx.cwd);
+    const refusal = checkMigrationRecovery(state) ?? stateAuthorityGate(state).message;
     if (refusal) {
       console.error(`ERROR: ${refusal}`);
       printRepoUpdateBoundary(ctx, { failed: true });

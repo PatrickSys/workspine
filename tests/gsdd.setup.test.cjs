@@ -352,7 +352,7 @@ describe('gsdd setup facade', () => {
     assert.deepStrictEqual(snapshotTree(tmpDir), before);
   });
 
-  test('migration retains the original brief on disk when rollback cannot restore it', () => {
+  test('migration retains the original brief on disk when rollback cannot restore it', async () => {
     const legacy = path.join(tmpDir, '.planning');
     const work = path.join(tmpDir, '.work');
     const original = Buffer.from([0, 1, 13, 10, 255]);
@@ -414,7 +414,28 @@ describe('gsdd setup facade', () => {
     const brief = note.files.find((file) => file.original === '.work/PROJECT_BRIEF.md');
     assert.ok(brief);
     assert.strictEqual(brief.size, original.length);
-    assert.deepStrictEqual(fs.readFileSync(path.join(recovery[1], brief.backup)), original);
+    const backupPath = path.join(recovery[1], brief.backup);
+    assert.deepStrictEqual(fs.readFileSync(backupPath), original);
+
+    const location = `${path.basename(recovery[1])}/${brief.backup}`;
+    const incorrectReports = [];
+    async function checkBackupStatus(status) {
+      const human = await runCliAsMain(tmpDir, ['health']);
+      const json = await runCliAsMain(tmpDir, ['health', '--json']);
+      const messages = JSON.parse(json.stdout).warnings.map(({ message }) => message).join('\n');
+      const expected = `${brief.original} in ${location} (${status})`;
+      for (const output of [human.stdout, messages]) {
+        if (!output.includes(expected)) incorrectReports.push({ expected, output });
+      }
+    }
+    await checkBackupStatus('kept');
+    const damaged = Buffer.from(original);
+    damaged[0] ^= 1;
+    fs.writeFileSync(backupPath, damaged);
+    await checkBackupStatus('does not match');
+    fs.renameSync(backupPath, path.join(recovery[1], 'moved-brief.md'));
+    await checkBackupStatus('missing');
+    assert.deepStrictEqual(incorrectReports, []);
   });
 
   test('migration retries protecting recovery files and reports failures thrown as strings', () => {
@@ -781,6 +802,72 @@ describe('gsdd setup facade', () => {
     assert.doesNotMatch(retry.output, /state already exists|Setup complete/);
     assert.deepStrictEqual(snapshotTree(tmpDir), before);
   });
+
+  for (const [phase, destination] of [
+    ['the state rename', ['.work']],
+    ['pending receipt publication', ['.work', 'migration-receipt.json']],
+  ]) {
+    for (const args of [['setup', '--migrate', '--yes'], ['init', '--migrate'], ['update']]) {
+      test(`${args[0]} refuses a migration interrupted immediately after ${phase}`, async () => {
+        const bytes = Buffer.from([0, 1, 13, 10, 255]);
+        const initialized = await runCliAsMain(tmpDir, ['setup', '--yes']);
+        assert.strictEqual(initialized.exitCode, 0, initialized.output);
+        const work = path.join(tmpDir, '.work');
+        const legacy = path.join(tmpDir, '.planning');
+        fs.renameSync(work, legacy);
+        const configPath = path.join(legacy, 'config.json');
+        const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+        writeFile(configPath, JSON.stringify({ ...config, initVersion: 'v1.1' }));
+        const manifest = fs.readFileSync(path.join(legacy, 'generation-manifest.json'));
+        fs.unlinkSync(path.join(legacy, 'bin', 'gsdd.mjs'));
+        writeFile(path.join(legacy, 'consumer.bin'), bytes);
+        const interruptMigration = `
+          import fs from 'node:fs';
+          import { syncBuiltinESMExports } from 'node:module';
+          import { resolve } from 'node:path';
+          const rename = fs.renameSync;
+          fs.renameSync = (source, destination) => {
+            rename(source, destination);
+            if (destination === resolve(...${JSON.stringify(destination)})) process.exit(73);
+          };
+          syncBuiltinESMExports();
+        `;
+        const interrupted = runInstalled(path.join(ROOT, 'bin', 'gsdd.mjs'), tmpDir,
+          ['setup', '--migrate', '--yes'], {
+            NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent(interruptMigration)}`,
+          });
+        assert.strictEqual(interrupted.status, 73, interrupted.stdout + interrupted.stderr);
+        assert.ok(!fs.existsSync(legacy));
+        assert.deepStrictEqual(fs.readFileSync(path.join(work, 'generation-manifest.json')), manifest);
+        assert.ok(!fs.existsSync(path.join(work, 'bin', 'gsdd.mjs')));
+        assert.deepStrictEqual(fs.readFileSync(path.join(work, 'consumer.bin')), bytes);
+
+        const before = snapshotTree(tmpDir);
+        const retry = await runCliAsMain(tmpDir, args);
+        assert.strictEqual(retry.exitCode, 1, retry.output);
+        assert.match(retry.stderr, /A previous migration to \.work\/ did not finish.*workspine health/);
+        assert.doesNotMatch(retry.stdout, /state already exists|Setup complete|Repository update complete/);
+        assert.deepStrictEqual(snapshotTree(tmpDir), before);
+      });
+    }
+  }
+
+  for (const args of [['init', '--migrate'], ['update']]) {
+    test(`${args[0]} refuses an older interruption with only a pending receipt`, async () => {
+      writeFile(path.join(tmpDir, '.planning', 'config.json'), '{"initVersion":"v1.1"}');
+      const migrated = await runCliAsMain(tmpDir, ['setup', '--migrate', '--yes']);
+      assert.strictEqual(migrated.exitCode, 0, migrated.output);
+      const receiptPath = path.join(tmpDir, '.work', 'migration-receipt.json');
+      const receipt = JSON.parse(fs.readFileSync(receiptPath, 'utf8'));
+      writeFile(receiptPath, JSON.stringify({ ...receipt, status: 'pending' }));
+
+      const before = snapshotTree(tmpDir);
+      const retry = await runCliAsMain(tmpDir, args);
+      assert.strictEqual(retry.exitCode, 1, retry.output);
+      assert.match(retry.stderr, /A previous migration to \.work\/ did not finish.*workspine health/);
+      assert.deepStrictEqual(snapshotTree(tmpDir), before);
+    });
+  }
 
   test('migration rolls back when completion receipt publication fails', () => {
     writeFile(path.join(tmpDir, '.planning', 'config.json'), '{"initVersion":"v1.1"}');

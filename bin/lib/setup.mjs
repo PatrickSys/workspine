@@ -7,7 +7,7 @@ import { promptConfirm, promptMultiSelect } from './init-prompts.mjs';
 import { parseFlagValue } from './cli-utils.mjs';
 import { GLOBAL_AGENT_OPTIONS, validateCommandShape } from './init-runtime.mjs';
 import { resolveStateDir, stateAuthorityGate } from './state-dir.mjs';
-import { hasUnfinishedMigration } from './state-migration.mjs';
+import { findPendingMigrationRecord, MIGRATION_RECOVERY_REFUSAL } from './state-migration.mjs';
 import { listMigrationRecoveryDirectories, migrationRecoveryListingError } from './migration-writes.mjs';
 import { buildDefaultConfig } from './config.mjs';
 
@@ -159,14 +159,12 @@ export function createCmdSetup(ctx) {
     if (rootInfo.invalid) return fail(rootInfo.error);
     const root = rootInfo.root;
     const state = resolveStateDir(root);
-    const unfinishedMigration = hasUnfinishedMigration(state.dir);
-    const recoveryDirectories = unfinishedMigration ? [] : listMigrationRecoveryDirectories(root);
-    if (unfinishedMigration || recoveryDirectories === null || recoveryDirectories.length > 0) {
-      const reason = recoveryDirectories === null
-        ? migrationRecoveryListingError(root)
-        : 'A previous migration to .work/ did not finish or has retained recovery files.';
-      return fail(`${reason} No files were written. Run \`npx -y workspine health\` to inspect the state before retrying.`);
+    if (findPendingMigrationRecord(state)) return fail(MIGRATION_RECOVERY_REFUSAL);
+    const recoveryDirectories = listMigrationRecoveryDirectories(root);
+    if (recoveryDirectories === null) {
+      return fail(`${migrationRecoveryListingError(root)} No files were written. Run \`npx -y workspine health\` to inspect the state before retrying.`);
     }
+    if (recoveryDirectories.length > 0) return fail(MIGRATION_RECOVERY_REFUSAL);
     if (state.status === 'current') {
       console.log(`Workspine state already exists at ${root}. No files were written. Run \`npx -y workspine update\` to refresh generated surfaces or \`npx -y workspine health\` to inspect it.`);
       return;

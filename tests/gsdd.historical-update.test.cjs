@@ -124,6 +124,39 @@ describe('historical repository update bridge', () => {
     }
   });
 
+  test('accepts a completed v0.36.0 migration after a Git CRLF launcher checkout', () => {
+    const fixture = fs.mkdtempSync(path.join(suiteRoot, 'v0-36-0-migration-'));
+    requireSuccess(run('git', ['checkout', '--quiet', '--force', 'v0.36.0'], { cwd: sourceClone }), 'checkout v0.36.0');
+    requireSuccess(run('git', ['init', '--quiet'], { cwd: fixture }), 'git init migration fixture');
+    fs.mkdirSync(path.join(fixture, '.planning'));
+    fs.writeFileSync(path.join(fixture, '.planning', 'config.json'), '{"initVersion":"v1.1"}');
+    requireSuccess(run(process.execPath, [path.join(sourceClone, 'bin', 'gsdd.mjs'), 'setup', '--migrate', '--yes'], { cwd: fixture }), 'v0.36.0 migration');
+    const receipt = JSON.parse(fs.readFileSync(path.join(fixture, '.work', 'migration-receipt.json'), 'utf8'));
+    assert.strictEqual(receipt.status, undefined);
+
+    const helper = '.work/bin/gsdd.mjs';
+    const helperPath = path.join(fixture, helper);
+    const original = fs.readFileSync(helperPath, 'utf8');
+    requireSuccess(run('git', ['-c', 'core.autocrlf=true', 'add', '--', helper], { cwd: fixture }), 'stage v0.36.0 launcher');
+    fs.unlinkSync(helperPath);
+    requireSuccess(run('git', ['-c', 'core.autocrlf=true', 'checkout', '--', helper], { cwd: fixture }), 'checkout launcher with CRLF');
+    const checkedOut = fs.readFileSync(helperPath, 'utf8');
+    assert.match(checkedOut, /\r\n/);
+    assert.strictEqual(checkedOut.replace(/\r\n/g, '\n'), original.replace(/\r\n/g, '\n'));
+
+    const setup = run(process.execPath, [CURRENT_CLI, 'setup', '--migrate', '--yes'], { cwd: fixture });
+    const health = run(process.execPath, [CURRENT_CLI, 'health', '--json'], { cwd: fixture });
+    requireSuccess(setup, 'setup accepts completed migration with CRLF launcher');
+    assert.match(setup.stdout, /state already exists/);
+    assert.ok(!JSON.parse(health.stdout).warnings.some(({ id }) => id === 'W13'), health.stdout);
+    assert.strictEqual(fs.readFileSync(helperPath, 'utf8'), checkedOut);
+
+    fs.appendFileSync(helperPath, '// local edit\r\n');
+    const modified = run(process.execPath, [CURRENT_CLI, 'setup', '--migrate', '--yes'], { cwd: fixture });
+    assert.strictEqual(modified.status, 1, modified.stdout + modified.stderr);
+    assert.match(modified.stderr, /did not finish/);
+  });
+
   for (const { tag, profile, manifestFixture, preRename } of HISTORICAL_TAGS) {
     test(`plain update upgrades intact ${tag} generated ownership`, () => {
       const fixture = createFixture(tag, manifestFixture);

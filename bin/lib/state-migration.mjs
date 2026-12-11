@@ -1,9 +1,13 @@
 import { createHash } from 'crypto';
-import { lstatSync, readFileSync, readdirSync, renameSync, unlinkSync } from 'fs';
+import { closeSync, fsyncSync, lstatSync, openSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'fs';
 import { join, relative } from 'path';
 import { writeFileAtomic } from './atomic-write.mjs';
 import { readManifest } from './manifest.mjs';
 import { LEGACY_SIGNATURE, resolveStateDir } from './state-dir.mjs';
+
+const RECEIPT_NAME = 'migration-receipt.json';
+const PENDING_RECORD_NAME = '.workspine-migration-pending.json';
+export const MIGRATION_RECOVERY_REFUSAL = 'A previous migration to .work/ did not finish or has retained recovery files. No files were written. Run `npx -y workspine health` to inspect the state before retrying.';
 
 function normalizedRelative(root, filePath) {
   return relative(root, filePath).replace(/\\/g, '/');
@@ -49,8 +53,8 @@ export function digestLegacyTree(legacyDir) {
   };
 }
 
-export function hasUnfinishedMigration(workDir) {
-  const receiptPath = join(workDir, 'migration-receipt.json');
+function hasUnfinishedReceipt(workDir) {
+  const receiptPath = join(workDir, RECEIPT_NAME);
   try {
     if (!lstatSync(workDir, { throwIfNoEntry: false })?.isDirectory()) return false;
     const receiptStat = lstatSync(receiptPath, { throwIfNoEntry: false });
@@ -69,11 +73,23 @@ export function hasUnfinishedMigration(workDir) {
     const helperPath = join(workDir, helper);
     if (!lstatSync(join(workDir, 'bin')).isDirectory() || !lstatSync(helperPath).isFile()) return true;
     const bytes = readFileSync(helperPath);
-    return !bytes.includes('Usage: node .work/bin/gsdd.mjs ')
-      || createHash('sha256').update(bytes).digest('hex') !== expectedHash;
+    if (!bytes.includes('Usage: node .work/bin/gsdd.mjs ')) return true;
+    if (createHash('sha256').update(bytes).digest('hex') === expectedHash) return false;
+    // Latin-1 preserves every byte except the CRs removed from CRLF pairs.
+    const normalized = bytes.toString('latin1').replace(/\r\n/g, '\n');
+    return createHash('sha256').update(normalized, 'latin1').digest('hex') !== expectedHash;
   } catch {
     return true;
   }
+}
+
+export function findPendingMigrationRecord(state) {
+  try {
+    if (lstatSync(join(state.root, PENDING_RECORD_NAME), { throwIfNoEntry: false })) return PENDING_RECORD_NAME;
+  } catch {
+    return PENDING_RECORD_NAME;
+  }
+  return hasUnfinishedReceipt(state.dir) ? `${state.name}/${RECEIPT_NAME}` : null;
 }
 
 export function migrateLegacyState(root, {
@@ -100,16 +116,45 @@ export function migrateLegacyState(root, {
     migrated_at: now.toISOString(),
     method: 'same-parent-rename',
   };
-  const receiptPath = join(state.dir, 'migration-receipt.json');
+  const receiptPath = join(state.dir, RECEIPT_NAME);
+  const pendingPath = join(state.root, PENDING_RECORD_NAME);
+  const releasePendingRecord = () => unlinkSync(pendingPath);
 
-  rename(state.legacyDir, state.dir);
+  // Keep the exclusive record outside both roots through the move and rollback.
+  const fd = openSync(pendingPath, 'wx', 0o600);
+  let moved = false;
   try {
-    writeReceipt(receiptPath, formatReceipt(receipt));
-  } catch (error) {
     try {
-      rename(state.dir, state.legacyDir);
-    } catch (rollbackError) {
-      throw new AggregateError([error, rollbackError], `${String(error?.message ?? error)}\nCould not restore .planning/: ${String(rollbackError?.message ?? rollbackError)}`);
+      writeFileSync(fd, formatReceipt(receipt));
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    const activeLegacy = lstatSync(state.legacyDir, { throwIfNoEntry: false });
+    if (!activeLegacy?.isDirectory() || activeLegacy.dev !== originalRoot.dev || activeLegacy.ino !== originalRoot.ino
+      || lstatSync(state.dir, { throwIfNoEntry: false })) {
+      throw new Error('Migration refused because the planning roots changed before the move.');
+    }
+    rename(state.legacyDir, state.dir);
+    moved = true;
+    try {
+      writeReceipt(receiptPath, formatReceipt(receipt));
+    } catch (error) {
+      try {
+        rename(state.dir, state.legacyDir);
+        moved = false;
+      } catch (rollbackError) {
+        throw new AggregateError([error, rollbackError], `${String(error?.message ?? error)}\nCould not restore .planning/: ${String(rollbackError?.message ?? rollbackError)}`);
+      }
+      throw error;
+    }
+  } catch (error) {
+    if (!moved) {
+      try {
+        releasePendingRecord();
+      } catch (cleanupError) {
+        throw new AggregateError([error, cleanupError], `${String(error?.message ?? error)}\nCould not remove the pending migration record: ${String(cleanupError?.message ?? cleanupError)}`);
+      }
     }
     throw error;
   }
@@ -127,6 +172,7 @@ export function migrateLegacyState(root, {
   return {
     receipt,
     receiptPath,
+    releasePendingRecord,
     complete() {
       assertUnchanged('completion');
       writeReceipt(receiptPath, formatReceipt({ ...receipt, status: 'complete' }));
