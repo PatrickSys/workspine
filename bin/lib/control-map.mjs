@@ -855,6 +855,17 @@ function buildInterventions(risks) {
   return interventions;
 }
 
+export function findContainingWorktree(workspaceRoot, worktrees) {
+  const matchingWorktree = (pathValue) => worktrees.find((entry) => (
+    typeof entry.path === 'string' && relative(pathValue, entry.path) === ''
+  ));
+  const exactMatch = matchingWorktree(workspaceRoot);
+  if (exactMatch) return exactMatch;
+
+  const gitTopLevel = runGit(workspaceRoot, ['rev-parse', '--show-toplevel']);
+  return gitTopLevel.ok ? matchingWorktree(gitTopLevel.stdout) : undefined;
+}
+
 export function buildControlMap({
   workspaceRoot,
   planningDir,
@@ -869,13 +880,7 @@ export function buildControlMap({
   const discovered = discoverGitWorktrees(root, { includeIgnoredPaths, includeIgnoredCount: includeIgnoredPaths });
   const annotations = loadAnnotations(root, planning, annotationPath);
   const reconciled = reconcileAnnotations(discovered.worktrees, annotations);
-  const matchingWorktree = (pathValue) => reconciled.worktrees.find((entry) => (
-    normalizeSlashes(resolve(entry.path)) === normalizeSlashes(resolve(pathValue))
-  ));
-  const exactMatch = matchingWorktree(root);
-  const gitTopLevel = exactMatch ? null : runGit(root, ['rev-parse', '--show-toplevel']);
-  const canonical = exactMatch
-    || (gitTopLevel?.ok && matchingWorktree(gitTopLevel.stdout))
+  const canonical = findContainingWorktree(root, reconciled.worktrees)
     || reconciled.worktrees[0]
     || readGitWorktree(root, root, { includeIgnoredCount: true });
   const workflowState = classifyWorkflowState(planning);

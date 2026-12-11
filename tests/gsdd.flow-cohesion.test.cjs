@@ -297,8 +297,8 @@ describe('Phase 16 flow cohesion', () => {
 describe('Brownfield branch agreement', () => {
   const changePath = '.work/brownfield-change/CHANGE.md';
   const git = (args, root = tmpDir) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
-  function initGit() {
-    git(['init', '-b', 'master']);
+  function initGit(branch = 'master') {
+    git(['init', '-b', branch]);
     git(['config', 'user.email', 'test@example.com']);
     git(['config', 'user.name', 'Test User']);
     git(['config', 'core.autocrlf', 'false']);
@@ -518,6 +518,63 @@ describe('Brownfield branch agreement', () => {
       assert.equal(replayed.receipt.changed, false);
       assert.deepEqual(fs.readFileSync(path.join(tmpDir, '.work/state.json')), continuedBytes);
     }
+  });
+
+  test('nested generated helper refuses brownfield execution on the wrong linked branch', async () => {
+    initGit('main');
+    const linked = path.join(tmpDir, 'sibling');
+    git(['worktree', 'add', '-b', 'topic', linked]);
+    const app = path.join(linked, 'packages', 'app');
+    fs.mkdirSync(app, { recursive: true });
+    const initialized = await runCliAsMain(app, ['init', '--workspace-root', app, '--auto', '--tools', 'agents']);
+    assert.equal(initialized.exitCode, 0, initialized.output);
+
+    const planPath = path.join(app, changePath);
+    fs.mkdirSync(path.dirname(planPath), { recursive: true });
+    fs.writeFileSync(planPath, brownfieldChange('active', 'main'));
+    const helper = path.join(app, '.work', 'bin', 'gsdd.mjs');
+    function run(...args) {
+      const result = spawnSync(process.execPath, [helper, ...args], { cwd: app, encoding: 'utf8' });
+      assert.ifError(result.error);
+      assert.ok(result.stdout, result.stderr);
+      return { exitCode: result.status, receipt: JSON.parse(result.stdout) };
+    }
+    const plan = run('lifecycle-transition', 'plan', '--plan', changePath, '--authority', 'workflow', '--json');
+    assert.equal(plan.exitCode, 0, JSON.stringify(plan.receipt));
+    const approval = run('lifecycle-transition', 'approve', '--plan', changePath, '--authority', 'owner',
+      '--approval-ref', 'owner-nested-branch-plan', '--json');
+    assert.equal(approval.exitCode, 0, JSON.stringify(approval.receipt));
+
+    const statePath = path.join(app, '.work', 'state.json');
+    const approvedBytes = fs.readFileSync(statePath);
+    const preflight = run('lifecycle-preflight', 'execute', 'brownfield-change', '--json');
+    const afterPreflight = fs.readFileSync(statePath);
+    const transition = run('lifecycle-transition', 'execute', '--plan', changePath, '--authority', 'workflow', '--json');
+    const afterTransition = fs.readFileSync(statePath);
+
+    assert.deepEqual({
+      preflightExit: preflight.exitCode,
+      allowed: preflight.receipt.allowed,
+      preflightReason: preflight.receipt.reason,
+      branchUnverified: hasNotice(preflight.receipt, 'brownfield_branch_unverified'),
+      preflightPreservedState: afterPreflight.equals(approvedBytes),
+      transitionExit: transition.exitCode,
+      transitionError: transition.receipt.error_code,
+      transitionChanged: transition.receipt.changed,
+      transitionPreservedState: afterTransition.equals(approvedBytes),
+      executionStatus: JSON.parse(afterTransition).workflow.execution.status,
+    }, {
+      preflightExit: 1,
+      allowed: false,
+      preflightReason: 'brownfield_branch_mismatch',
+      branchUnverified: false,
+      preflightPreservedState: true,
+      transitionExit: 1,
+      transitionError: 'brownfield_branch_mismatch',
+      transitionChanged: false,
+      transitionPreservedState: true,
+      executionStatus: JSON.parse(approvedBytes).workflow.execution.status,
+    });
   });
 
   test('non-Git execute reports its unverified surface without inventing a mismatch blocker', async () => {
