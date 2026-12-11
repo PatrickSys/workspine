@@ -1,0 +1,285 @@
+const assert = require('node:assert/strict');
+const { execFile } = require('node:child_process');
+const { createHash } = require('node:crypto');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { test } = require('node:test');
+
+const REPO = path.resolve(__dirname, '..');
+const MAIN_CLI = path.join(REPO, 'bin', 'gsdd.mjs');
+const RECEIPT = '.work/migration-receipt.json';
+const MANIFEST = '.work/generation-manifest.json';
+const LAUNCHER = '.work/bin/gsdd.mjs';
+const MARKER = '.workspine-migration-pending.json';
+const CANARY = Buffer.from([0, 1, 13, 10, 255]);
+const COMMANDS = [['setup', '--yes'], ['init'], ['update']];
+
+async function run(command, args, cwd, options = {}) {
+  const childOptions = {
+    cwd,
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      GSDD_TEST_HOME: path.join(cwd, 'isolated-agent-home'),
+      WORKSPINE_UPDATE_AWARENESS: '0',
+      GSDD_UPDATE_AWARENESS: '0',
+      ...options,
+    },
+  };
+  return new Promise((resolve, reject) => {
+    execFile(command, args, childOptions, (error, stdout, stderr) => {
+      if (error && !Number.isInteger(error.code)) return reject(error);
+      resolve({ status: error?.code ?? 0, output: stdout + stderr });
+    });
+  });
+}
+
+function cli(entry, args, cwd, options) {
+  return run(process.execPath, [entry, ...args], cwd, options);
+}
+
+function expectStatus(result, status) {
+  assert.equal(result.status, status, result.output);
+}
+
+function json(file) {
+  return JSON.parse(fs.readFileSync(file, 'utf8'));
+}
+
+function writeJson(file, value) {
+  fs.writeFileSync(file, JSON.stringify(value));
+}
+
+function hash(file) {
+  return createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+}
+
+function snapshot(target) {
+  const stat = fs.lstatSync(target, { throwIfNoEntry: false });
+  if (!stat) return null;
+  if (stat.isSymbolicLink()) return { link: fs.readlinkSync(target) };
+  if (stat.isDirectory()) {
+    return Object.fromEntries(fs.readdirSync(target).sort().map((name) => [name, snapshot(path.join(target, name))]));
+  }
+  return fs.readFileSync(target).toString('base64');
+}
+
+function backups(root) {
+  return Object.fromEntries(fs.readdirSync(root).filter((name) => name.startsWith('.workspine-recovery-'))
+    .map((name) => [name, snapshot(path.join(root, name))]));
+}
+
+function importHook(hook) {
+  return { NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent(hook)}` };
+}
+
+function renameHook(target, action, receiptStatus = null) {
+  return importHook(`
+    import fs from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    import { resolve } from 'node:path';
+    const rename = fs.renameSync;
+    fs.renameSync = (source, destination) => {
+      const matches = destination === resolve(${JSON.stringify(target)})
+        && (${JSON.stringify(receiptStatus)} === null
+          || JSON.parse(fs.readFileSync(source, 'utf8')).status === ${JSON.stringify(receiptStatus)});
+      if (matches && ${JSON.stringify(action)} === 'before') process.exit(73);
+      if (matches && ${JSON.stringify(action)} === 'deny') {
+        throw Object.assign(new Error('Injected receipt replacement denial'), { code: 'EPERM' });
+      }
+      rename(source, destination);
+      if (matches && ${JSON.stringify(action)} === 'after') process.exit(73);
+    };
+    syncBuiltinESMExports();
+  `);
+}
+
+function denyMarkerRead() {
+  return importHook(`
+    import fs from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    import { resolve } from 'node:path';
+    const read = fs.readFileSync;
+    fs.readFileSync = (file, ...args) => {
+      if (file === resolve(${JSON.stringify(MARKER)}, 'record.json')) {
+        throw Object.assign(new Error('Injected marker read denial'), { code: 'EACCES' });
+      }
+      return read(file, ...args);
+    };
+    syncBuiltinESMExports();
+  `);
+}
+
+async function migrate(root, entry, name, hook) {
+  const workspace = path.join(root, name);
+  const legacy = path.join(workspace, '.planning');
+  fs.mkdirSync(legacy, { recursive: true });
+  fs.writeFileSync(path.join(legacy, 'config.json'), '{"initVersion":"v1.1"}');
+  fs.writeFileSync(path.join(legacy, 'consumer.bin'), CANARY);
+  fs.writeFileSync(path.join(workspace, '.gitignore'), 'consumer-output/\n');
+  expectStatus(await cli(entry, ['setup', '--migrate', '--yes'], workspace, hook), hook ? 73 : 0);
+  return workspace;
+}
+
+test('migration recovery matrix matches release repairs and refuses interrupted migrations', { concurrency: 4 }, async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'workspine-migration-recovery-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+  const source = path.join(root, 'release-source');
+  expectStatus(await run('git', ['clone', '--shared', '--quiet', '--branch', 'v0.36.0', REPO, source], root), 0);
+  const releaseCli = path.join(source, 'bin', 'gsdd.mjs');
+  const packageFile = path.join(source, 'package.json');
+  // The release workflow sets the published package version before packing.
+  writeJson(packageFile, { ...json(packageFile), version: '0.36.0' });
+  const [historical, historicalBackup, historicalInterrupted] = await Promise.all([
+    migrate(root, releaseCli, 'historical'),
+    migrate(root, releaseCli, 'historical-backup', renameHook(MANIFEST, 'after')),
+    migrate(root, releaseCli, 'historical-interrupted', renameHook(MANIFEST, 'before')),
+  ]);
+  assert.equal(json(path.join(historical, RECEIPT)).status, undefined);
+  assert.ok(Object.keys(backups(historicalBackup)).length > 0);
+  assert.equal(snapshot(path.join(historicalInterrupted, MANIFEST)), null);
+
+  const clockRollback = path.join(root, 'clock-rollback');
+  fs.cpSync(historical, clockRollback, { recursive: true });
+  const clockReceipt = path.join(clockRollback, RECEIPT);
+  const clockManifest = path.join(clockRollback, MANIFEST);
+  writeJson(clockReceipt, { ...json(clockReceipt), migrated_at: '2026-12-11T12:00:00.000Z' });
+  writeJson(clockManifest, { ...json(clockManifest), generatedAt: '2026-12-11T12:00:01.000Z' });
+  assert.equal(hash(path.join(clockRollback, LAUNCHER)), json(clockManifest).runtimeHelpers['bin/gsdd.mjs']);
+  assert.equal(snapshot(path.join(clockRollback, MARKER)), null);
+  assert.deepEqual(backups(clockRollback), {});
+
+  const refreshed = path.join(root, 'refreshed');
+  fs.cpSync(historical, refreshed, { recursive: true });
+  // #172 could refresh the manifest without promoting the statusless receipt.
+  expectStatus(await run('git', ['checkout', '--quiet', '--force', '8f0c7def2ab77e98d296d7808977f48f7bf2a4a2'], source), 0);
+  expectStatus(await cli(releaseCli, ['update'], refreshed), 0);
+  assert.notEqual(hash(path.join(refreshed, MANIFEST)), hash(path.join(historical, MANIFEST)));
+  assert.notEqual(hash(path.join(refreshed, LAUNCHER)), hash(path.join(historical, LAUNCHER)));
+  assert.equal(json(path.join(refreshed, RECEIPT)).status, undefined);
+  expectStatus(await run('git', ['checkout', '--quiet', '--force', 'v0.36.0'], source), 0);
+  writeJson(packageFile, { ...json(packageFile), version: '0.36.0' });
+
+  const [clean, completed, pending, absent] = await Promise.all([
+    migrate(root, MAIN_CLI, 'main-clean'),
+    migrate(root, MAIN_CLI, 'main-completed', renameHook(RECEIPT, 'after', 'complete')),
+    migrate(root, MAIN_CLI, 'pending', renameHook(RECEIPT, 'before', 'complete')),
+    migrate(root, MAIN_CLI, 'absent', renameHook('.work', 'after')),
+  ]);
+  const completeReceipt = json(path.join(completed, RECEIPT));
+  assert.equal(completeReceipt.status, 'complete');
+  assert.ok(Object.keys(backups(completed)).length > 0);
+  assert.equal(json(path.join(pending, RECEIPT)).status, 'pending');
+  assert.ok(fs.existsSync(path.join(pending, MANIFEST)));
+  assert.equal(snapshot(path.join(absent, RECEIPT)), null);
+  assert.ok(fs.existsSync(path.join(absent, MARKER, 'record.json')));
+
+  // git show v0.36.0:bin/lib/{setup,init-flow,state-migration}.mjs:
+  // setup keeps existing state, checking only receipt vs manifest timestamps.
+  // init/update do not use that gate. They can regenerate during an
+  // interruption if the template ownership preflight passes. Neither reads
+  // the modern pending marker. For a v0.36.0 interruption before the receipt
+  // write there is no record to distinguish it from partial current state.
+  // Outcomes are ordered setup, init, update. "refresh" verifies the generated
+  // launcher agrees with its manifest, including when it had to be recreated.
+  const normal = ['keep', 'refresh', 'refresh'];
+  const refuse = ['refuse', 'refuse', 'refuse'];
+  const rows = [
+    { name: 'statusless receipt and original launcher', seed: historical, tag: normal },
+    {
+      name: 'statusless receipt and original launcher after the clock moves back',
+      seed: clockRollback,
+      tag: normal,
+      hook: importHook(`
+        import { mock } from 'node:test';
+        mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-11T11:00:00.000Z') });
+      `),
+    },
+    { name: 'statusless receipt and deleted original launcher', seed: historical, launcher: 'missing', tag: normal },
+    { name: 'statusless receipt and deleted launcher after #172 refresh', seed: refreshed, launcher: 'missing', tag: normal },
+    { name: 'statusless receipt and retained backups after final manifest', seed: historicalBackup, tag: normal },
+    // The release clobbers the edit on init/update. Current keeps the edit on
+    // all three commands until the historical generation can be verified.
+    { name: 'statusless receipt and locally modified launcher', seed: historical, launcher: 'modified', tag: normal, main: refuse },
+    { name: 'unrelated text beside verified historical receipt', seed: historical, marker: 'text', tag: normal, report: true },
+    { name: 'unrelated text beside complete receipt', seed: completed, marker: 'text', tag: normal, report: true },
+    { name: 'empty record directory beside complete receipt', seed: completed, marker: 'empty', tag: normal, report: true },
+    { name: 'unreadable record beside complete receipt', seed: completed, unreadable: true, tag: normal, report: true },
+    { name: 'record from another migration beside complete receipt', seed: completed, marker: 'other', tag: normal, report: true },
+    { name: 'matching record directory and retained backups beside complete receipt', seed: completed, tag: normal, removeMarker: true },
+    { name: 'matching older record file and deleted launcher beside complete receipt', seed: completed, launcher: 'missing', marker: 'file', tag: normal, removeMarker: true },
+    { name: 'complete receipt and modified launcher after main cleanup', seed: clean, launcher: 'modified', tag: normal },
+    { name: 'pending receipt after main final manifest', seed: pending, tag: normal, main: refuse },
+    { name: 'no receipt immediately after main state rename', seed: absent, tag: ['keep', 'refresh', 'refuse'], main: refuse },
+    { name: 'statusless receipt before historical final manifest', seed: historicalInterrupted, tag: refuse },
+    { name: 'statusless receipt with deleted launcher and unknown manifest hash', seed: refreshed, launcher: 'missing', manifest: 'unknown', tag: normal, main: refuse },
+    { name: 'statusless receipt with deleted launcher and pre-migration manifest', seed: historical, launcher: 'missing', manifest: 'predates', tag: ['refuse', 'refresh', 'refresh'], main: refuse },
+    { name: 'statusless receipt replacement denied', seed: historical, tag: normal, main: ['keep', 'refuse', 'refuse'], deny: true },
+  ];
+
+  await Promise.all(rows.map((row, index) =>
+    t.test(row.name, async (rowTest) => {
+      for (const [cliName, entry, expected] of [['v0.36.0', releaseCli, row.tag], ['main', MAIN_CLI, row.main ?? row.tag]]) {
+        for (const [command, args] of COMMANDS.entries()) {
+          await rowTest.test(`${cliName} ${args.join(' ')}`, async () => {
+            const cwd = path.join(root, `case-${index}-${cliName}-${command}`);
+            fs.cpSync(row.seed, cwd, { recursive: true });
+            const launcher = path.join(cwd, LAUNCHER);
+            const manifest = path.join(cwd, MANIFEST);
+            const receipt = path.join(cwd, RECEIPT);
+            const marker = path.join(cwd, MARKER);
+
+            if (row.launcher === 'modified') fs.appendFileSync(launcher, '// consumer edit\n');
+            else if (row.launcher) fs.unlinkSync(launcher);
+            if (row.manifest === 'unknown') {
+              const value = json(manifest);
+              value.runtimeHelpers['bin/gsdd.mjs'] = 'f'.repeat(64);
+              writeJson(manifest, value);
+            }
+            if (row.manifest === 'predates') writeJson(manifest, { ...json(manifest), generatedAt: '2000-01-01T00:00:00.000Z' });
+            if (row.marker) fs.rmSync(marker, { recursive: true, force: true });
+            if (row.marker === 'text') fs.writeFileSync(marker, 'unrelated consumer text\n');
+            if (row.marker === 'empty') fs.mkdirSync(marker);
+            if (row.marker === 'file') writeJson(marker, { ...completeReceipt, status: 'pending' });
+            if (row.marker === 'other') writeJson(marker, { ...completeReceipt, status: 'pending', pre_migration_tree_sha256: 'a'.repeat(64) });
+
+            const before = snapshot(cwd);
+            const beforeBackups = backups(cwd);
+            const beforeMarker = snapshot(marker);
+            const beforeReceipt = fs.existsSync(receipt) && json(receipt);
+            const deny = row.deny && command !== 0;
+            const hook = deny ? renameHook(RECEIPT, 'deny', 'complete') : row.unreadable ? denyMarkerRead() : row.hook;
+            const result = await cli(entry, args, cwd, hook);
+            const outcome = expected[command];
+            expectStatus(result, outcome === 'refuse' ? 1 : 0);
+            if (outcome === 'refuse') {
+              assert.doesNotMatch(result.output, /state already exists|Setup complete|Repository update complete/);
+              if (cliName === 'main') assert.match(result.output, /A previous migration to \.work\/ did not finish/);
+              if (deny) assert.match(result.output, /Injected receipt replacement denial/);
+              assert.deepEqual(snapshot(cwd), before);
+              return;
+            }
+
+            assert.deepEqual(fs.readFileSync(path.join(cwd, '.work', 'consumer.bin')), CANARY);
+            assert.deepEqual(backups(cwd), beforeBackups);
+            if (cliName === 'main' && row.removeMarker) {
+              assert.equal(snapshot(marker), null);
+              assert.match(result.output, /Removed stale migration record/);
+            } else {
+              assert.deepEqual(snapshot(marker), beforeMarker);
+              if (cliName === 'main' && row.report) assert.match(result.output, /Preserv\w* .*\.workspine-migration-pending\.json/i);
+            }
+            if (outcome === 'keep') {
+              assert.match(result.output, /state already exists/);
+              if (cliName === 'main' && row.removeMarker) delete before[MARKER];
+              assert.deepEqual(snapshot(cwd), before);
+            } else {
+              assert.equal(hash(launcher), json(manifest).runtimeHelpers['bin/gsdd.mjs']);
+              if (cliName === 'main') assert.deepEqual(json(receipt), { ...beforeReceipt, status: 'complete' });
+            }
+          });
+        }
+      }
+    })));
+});

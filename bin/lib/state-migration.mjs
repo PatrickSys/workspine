@@ -1,6 +1,7 @@
 import { createHash } from 'crypto';
-import { lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmdirSync, rmSync, unlinkSync } from 'fs';
+import { lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmdirSync, unlinkSync } from 'fs';
 import { join, relative } from 'path';
+import { isDeepStrictEqual } from 'util';
 import { writeFileAtomic } from './atomic-write.mjs';
 import { readManifest } from './manifest.mjs';
 import { LEGACY_SIGNATURE, resolveStateDir } from './state-dir.mjs';
@@ -8,8 +9,10 @@ import { LEGACY_SIGNATURE, resolveStateDir } from './state-dir.mjs';
 const RECEIPT_NAME = 'migration-receipt.json';
 export const PENDING_RECORD_NAME = '.workspine-migration-pending.json';
 const PENDING_RECORD_FILE = 'record.json';
-// Published v0.36.0 .work/ launcher. The legacy .planning/ launcher has a different hash.
-const V036_WORK_LAUNCHER_HASH = '593d878eb2808dd318abccc67d0efef5b90addfc29a7a03f8114d1a1101a9fcf';
+const HISTORICAL_WORK_LAUNCHER_HASHES = new Set([
+  '593d878eb2808dd318abccc67d0efef5b90addfc29a7a03f8114d1a1101a9fcf', // Published v0.36.0
+  'a05350f46b25837a6f41d0e3874c045fe0bd468c0ca34cc95ba47848be97fa48', // In-tree launcher from #172 and #173
+]);
 export const MIGRATION_RECOVERY_FIX = 'Stop any running migration, preserve this workspace, and restore a pre-migration backup in a clean workspace. Then run `npx -y workspine setup --migrate --yes` there.';
 export const MIGRATION_RECOVERY_REFUSAL = `A previous migration to .work/ did not finish or has retained recovery files. No files were written. Run \`npx -y workspine health\` to inspect the state. ${MIGRATION_RECOVERY_FIX}`;
 
@@ -70,34 +73,34 @@ function readMigrationReceipt(workDir) {
   return receipt;
 }
 
-function migrationReceiptStatus(workDir) {
-  try {
-    const receipt = readMigrationReceipt(workDir);
-    if (!receipt) return 'absent';
-    if (receipt.status === 'complete' || receipt.status === 'pending') return receipt.status;
-    if (receipt.status !== undefined) return 'unverified';
-
-    return hasHistoricalGeneration(workDir) ? 'historical' : 'unverified';
-  } catch {
-    return 'unverified';
-  }
+function migrationReceiptStatus(workDir, receipt) {
+  if (!receipt) return 'absent';
+  if (receipt.status === 'complete' || receipt.status === 'pending') return receipt.status;
+  if (receipt.status !== undefined) return 'unverified';
+  return hasHistoricalGeneration(workDir, receipt) ? 'historical' : 'unverified';
 }
 
-function hasHistoricalGeneration(workDir) {
+function hasHistoricalGeneration(workDir, receipt) {
   // A manifest-owned .work launcher is evidence of the final generation pass.
   const helper = 'bin/gsdd.mjs';
-  const expectedHash = readManifest(workDir)?.runtimeHelpers?.[helper];
+  if (!lstatSync(join(workDir, 'generation-manifest.json'), { throwIfNoEntry: false })?.isFile()) return false;
+  const manifest = readManifest(workDir);
+  const expectedHash = manifest?.runtimeHelpers?.[helper];
   if (typeof expectedHash !== 'string') return false;
+  const generated = Date.parse(manifest.generatedAt);
+  const migrated = Date.parse(receipt.migrated_at);
+  if (!Number.isFinite(generated) || !Number.isFinite(migrated)) return false;
   const bin = lstatSync(join(workDir, 'bin'), { throwIfNoEntry: false });
   if (bin && !bin.isDirectory()) return false;
   const helperPath = join(workDir, helper);
   const launcher = lstatSync(helperPath, { throwIfNoEntry: false });
   if (!launcher) {
-    // The released .work launcher hash still identifies the final manifest
-    // when update has to recreate the launcher itself.
-    return expectedHash === V036_WORK_LAUNCHER_HASH && lstatSync(join(workDir, 'generation-manifest.json')).isFile();
+    // A dated final manifest can stand in for the missing bytes only for
+    // launchers known to have shipped or been generated before promotion.
+    return generated >= migrated && HISTORICAL_WORK_LAUNCHER_HASHES.has(expectedHash);
   }
   if (!launcher.isFile()) return false;
+  // Matching launcher bytes can verify generation across clock corrections.
   const bytes = readFileSync(helperPath);
   if (!bytes.includes('Usage: node .work/bin/gsdd.mjs ')) return false;
   if (createHash('sha256').update(bytes).digest('hex') === expectedHash) return true;
@@ -108,83 +111,123 @@ function hasHistoricalGeneration(workDir) {
 
 export function recordHistoricalMigrationCompletion(workDir, recovery) {
   if (recovery.receipt !== 'historical') return;
-  const receipt = readMigrationReceipt(workDir);
-  if (receipt?.status === 'complete') return;
-  if (!receipt || receipt.status !== undefined || !hasHistoricalGeneration(workDir)) throw new Error(MIGRATION_RECOVERY_REFUSAL);
-
-  // Keep the verified completion independent of the launcher and manifest
-  // the caller is about to replace. Preserve all original receipt fields.
   try {
+    const receipt = readMigrationReceipt(workDir);
+    if (receipt?.status === 'complete') return;
+    if (!receipt || receipt.status !== undefined || !hasHistoricalGeneration(workDir, receipt)) {
+      throw new Error('The receipt or final generation evidence could no longer be verified.');
+    }
+    // Commit the proof before the caller can replace the launcher or manifest.
     writeFileAtomic(join(workDir, RECEIPT_NAME), formatReceipt({ ...receipt, status: 'complete' }));
   } catch (error) {
-    console.error(`WARNING: Could not record historical migration completion in ${RECEIPT_NAME}: ${String(error?.message ?? error)}`);
+    throw new Error(`Could not record historical migration completion in ${RECEIPT_NAME}: ${String(error?.message ?? error)}\n${MIGRATION_RECOVERY_REFUSAL}`, { cause: error });
   }
 }
 
 export function inspectMigrationRecovery(state) {
-  const receipt = migrationReceiptStatus(state.dir);
+  let receiptData;
+  let receipt = 'unverified';
+  try {
+    receiptData = readMigrationReceipt(state.dir);
+    receipt = migrationReceiptStatus(state.dir, receiptData);
+  } catch {
+    // Unreadable receipt or generation evidence cannot establish completion.
+  }
   if (receipt === 'pending' || receipt === 'unverified') {
-    return { receipt, pending: `${state.name}/${RECEIPT_NAME}`, staleMarker: null };
+    return { receipt, pending: `${state.name}/${RECEIPT_NAME}` };
   }
 
   const finished = state.status === 'current' && (receipt === 'complete' || receipt === 'historical');
   const path = join(state.root, PENDING_RECORD_NAME);
   try {
     const stat = lstatSync(path, { throwIfNoEntry: false });
-    if (!stat) return { receipt, pending: null, staleMarker: null };
-    if (finished) return { receipt, pending: null, staleMarker: stat };
+    if (!stat) return { receipt };
+    if (finished) {
+      const marker = readPendingRecord(path, stat);
+      if (markerMatchesReceipt(marker, receiptData)) return { receipt, staleMarker: marker };
+    }
   } catch {
-    // Unknown marker state matters only when completion could not be established.
+    // Preserve unreadable or unexpected contents at the reserved path.
   }
-  return { receipt, pending: finished ? null : PENDING_RECORD_NAME, staleMarker: null };
+  if (finished) return { receipt, preservedMarker: true };
+  return { receipt, pending: PENDING_RECORD_NAME };
 }
 
-function removePublishedRecord(path) {
-  try {
-    const entries = readdirSync(path, { withFileTypes: true });
-    if (entries.some((entry) => entry.name !== PENDING_RECORD_FILE || !entry.isFile())) {
-      throw new Error('Pending migration record directory contains unexpected entries.');
+function readPendingRecord(path, stat) {
+  let recordPath = path;
+  let recordStat = stat;
+  if (stat.isDirectory()) {
+    const entries = readdirSync(path);
+    if (entries.length !== 1 || entries[0] !== PENDING_RECORD_FILE) {
+      throw new Error('Pending migration record directory does not contain exactly one record.');
     }
-    if (entries.length > 0) unlinkSync(join(path, PENDING_RECORD_FILE));
-  } catch (error) {
-    if (error?.code !== 'ENOENT') throw error;
+    recordPath = join(path, PENDING_RECORD_FILE);
+    recordStat = lstatSync(recordPath);
   }
-  try {
-    rmdirSync(path);
-  } catch (error) {
-    if (error?.code !== 'ENOENT') throw error;
-  }
+  if (!recordStat.isFile()) throw new Error('Pending migration record must be a regular file.');
+  return { stat, recordStat, recordPath, data: JSON.parse(readFileSync(recordPath, 'utf8')) };
 }
 
-export function clearStaleMigrationRecord(state, { staleMarker }) {
-  if (!staleMarker) return null;
-  const path = join(state.root, PENDING_RECORD_NAME);
+function markerMatchesReceipt(marker, receipt) {
+  return isDeepStrictEqual(marker.data, { ...receipt, status: 'pending' });
+}
+
+function sameFileIdentity(left, right) {
+  return right && left.dev === right.dev && left.ino === right.ino
+    && left.size === right.size && left.mtimeMs === right.mtimeMs && left.ctimeMs === right.ctimeMs;
+}
+
+function removeMatchingPendingRecord(path, receipt, original) {
+  const stat = lstatSync(path, { throwIfNoEntry: false });
+  if (!stat) return false;
+  if (!sameFileIdentity(original.stat, stat)) throw new Error('Pending migration record changed.');
+  const current = readPendingRecord(path, stat);
+  if (!markerMatchesReceipt(current, receipt)
+    || !sameFileIdentity(original.stat, lstatSync(path, { throwIfNoEntry: false }))
+    || !sameFileIdentity(original.recordStat, lstatSync(current.recordPath, { throwIfNoEntry: false }))) {
+    throw new Error('Pending migration record changed or does not match the receipt.');
+  }
+  unlinkSync(current.recordPath);
+  if (current.recordPath !== path) rmdirSync(path);
+  return true;
+}
+
+export function clearStaleMigrationRecord(state, { staleMarker, preservedMarker }) {
+  if (preservedMarker) {
+    console.error(`WARNING: Preserving ${PENDING_RECORD_NAME}. Its contents could not be verified against the migration receipt. Run \`npx -y workspine health\` for details.`);
+    return false;
+  }
+  if (!staleMarker) return false;
   try {
-    const current = lstatSync(path, { throwIfNoEntry: false });
-    if (!current || current.dev !== staleMarker.dev || current.ino !== staleMarker.ino) return null;
-    if (current.isDirectory()) {
-      removePublishedRecord(path);
-    } else {
-      unlinkSync(path);
-    }
+    const receipt = readMigrationReceipt(state.dir);
+    if (receipt?.status !== 'complete') throw new Error('The migration receipt does not record completion.');
+    if (!removeMatchingPendingRecord(join(state.root, PENDING_RECORD_NAME), receipt, staleMarker)) return false;
     console.error(`Removed stale migration record ${PENDING_RECORD_NAME}.`);
-    return null;
+    return true;
   } catch (error) {
-    if (error?.code === 'ENOENT') return null;
     console.error(`WARNING: Could not remove stale migration record ${PENDING_RECORD_NAME}: ${String(error?.message ?? error)}`);
-    return null;
+    return false;
   }
 }
 
 function publishPendingRecord(path, receipt) {
   // Claim the path exclusively. Even an empty directory blocks another migration.
   mkdirSync(path, { mode: 0o700 });
+  const original = lstatSync(path);
   try {
     writeFileAtomic(join(path, PENDING_RECORD_FILE), formatReceipt(receipt));
   } catch (error) {
-    rmSync(path, { recursive: true, force: true });
+    try {
+      const current = lstatSync(path, { throwIfNoEntry: false });
+      if (current?.dev === original.dev && current.ino === original.ino) rmdirSync(path);
+    } catch (cleanupError) {
+      if (cleanupError?.code !== 'ENOENT') {
+        throw new AggregateError([error, cleanupError], `${String(error?.message ?? error)}\nCould not remove the unpublished pending migration record: ${String(cleanupError?.message ?? cleanupError)}`);
+      }
+    }
     throw error;
   }
+  return readPendingRecord(path, lstatSync(path));
 }
 
 export function migrateLegacyState(root, {
@@ -213,11 +256,16 @@ export function migrateLegacyState(root, {
   };
   const receiptPath = join(state.dir, RECEIPT_NAME);
   const pendingPath = join(state.root, PENDING_RECORD_NAME);
-  const releasePendingRecord = () => removePublishedRecord(pendingPath);
-
   // Keep the exclusive record outside both roots through the move and rollback.
-  publishPendingRecord(pendingPath, receipt);
+  const marker = publishPendingRecord(pendingPath, receipt);
   let moved = false;
+  function releasePendingRecord() {
+    if (moved && !isDeepStrictEqual(readMigrationReceipt(state.dir), { ...receipt, status: 'complete' })) {
+      throw new Error('The completed migration receipt changed before pending record cleanup.');
+    }
+    return removeMatchingPendingRecord(pendingPath, receipt, marker);
+  }
+
   try {
     const activeLegacy = lstatSync(state.legacyDir, { throwIfNoEntry: false });
     if (!activeLegacy?.isDirectory() || activeLegacy.dev !== originalRoot.dev || activeLegacy.ino !== originalRoot.ino
@@ -272,6 +320,7 @@ export function migrateLegacyState(root, {
       unlinkSync(receiptPath);
       try {
         rename(state.dir, state.legacyDir);
+        moved = false;
       } catch (error) {
         try {
           writeReceipt(receiptPath, formatReceipt(receipt));

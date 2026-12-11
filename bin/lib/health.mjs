@@ -107,10 +107,13 @@ function migrationRecoveryWarnings(state) {
       id: 'W13', severity: 'WARN', message: `${recovery.pending} is pending or could not be verified as complete.`,
       fix: MIGRATION_RECOVERY_FIX,
     });
+  } else if (recovery.preservedMarker) {
+    warnings.unshift({
+      id: 'W13', severity: 'WARN', message: `${PENDING_RECORD_NAME} could not be verified against the migration receipt.`,
+      fix: 'Preserve the record and review its contents before removing it.',
+    });
   } else if (recovery.staleMarker) {
-    let command = 'npx -y workspine setup --yes';
-    if (state.status === 'legacy_migratable') command = 'npx -y workspine setup --migrate --yes';
-    if (recovery.receipt === 'historical' && directories?.length) command = 'npx -y workspine update';
+    const command = recovery.receipt === 'historical' ? 'npx -y workspine update' : 'npx -y workspine setup --yes';
     warnings.unshift({
       id: 'W13', severity: 'WARN', message: `Stale migration record ${PENDING_RECORD_NAME}.`,
       fix: `Run \`${command}\` to remove it.`,
