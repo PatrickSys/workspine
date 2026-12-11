@@ -223,6 +223,156 @@ describe('gsdd setup facade', () => {
     assert.ok(!fs.existsSync(path.join(tmpDir, '.planning')));
   });
 
+  test('migration leaves a read-only gitignore workspace intact and succeeds after permissions are restored', () => {
+    const legacy = path.join(tmpDir, '.planning');
+    const work = path.join(tmpDir, '.work');
+    const gitignore = path.join(tmpDir, '.gitignore');
+    const roadmap = '# Legacy roadmap\r\n';
+    const plan = Buffer.from([0, 1, 13, 10, 255]);
+    const args = ['setup', '--migrate', '--yes'];
+    const entry = path.join(ROOT, 'bin', 'gsdd.mjs');
+    writeFile(path.join(legacy, 'config.json'), JSON.stringify({ initVersion: 'v1.1' }));
+    writeFile(path.join(legacy, 'ROADMAP.md'), roadmap);
+    writeFile(path.join(legacy, 'phases', '01-pilot', 'PLAN.md'), plan);
+    writeFile(gitignore, 'node_modules/\n');
+    const before = snapshotTree(tmpDir);
+
+    // On Windows chmod sets the file's read-only attribute.
+    const mode = fs.statSync(gitignore).mode;
+    fs.chmodSync(gitignore, 0o444);
+    try {
+      const refused = runInstalled(entry, tmpDir, args);
+      const output = refused.stdout + refused.stderr;
+      assert.strictEqual(refused.status, 1, output);
+      assert.ok(fs.existsSync(legacy), output);
+      assert.deepStrictEqual(snapshotTree(tmpDir), before, 'refusal must preserve every path and byte');
+      assert.match(output, /\.gitignore/);
+      assert.match(output, /Restored \.planning\//);
+    } finally {
+      fs.chmodSync(gitignore, mode);
+    }
+
+    // Fail the last write, after templates, skills and continuity files have been generated.
+    writeFile(path.join(legacy, 'graph', 'events.jsonl'), '\n');
+    const beforeInterruption = snapshotTree(tmpDir);
+    const denyManifest = `
+      import fs from 'node:fs';
+      import { syncBuiltinESMExports } from 'node:module';
+      import { resolve } from 'node:path';
+      const rename = fs.renameSync;
+      fs.renameSync = (source, destination) => {
+        if (destination === resolve('.work', 'generation-manifest.json')) {
+          throw Object.assign(new Error('Injected EPERM writing the generation manifest'), { code: 'EPERM' });
+        }
+        return rename(source, destination);
+      };
+      syncBuiltinESMExports();
+    `;
+    const interrupted = runInstalled(entry, tmpDir, args, {
+      NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent(denyManifest)}`,
+    });
+    const interruption = interrupted.stdout + interrupted.stderr;
+    assert.strictEqual(interrupted.status, 1, interruption);
+    assert.match(interruption, /Injected EPERM writing the generation manifest/);
+    assert.match(interruption, /Restored \.planning\//);
+    assert.deepStrictEqual(snapshotTree(tmpDir), beforeInterruption, 'failed post-rename writes must roll back');
+
+    const migrated = runInstalled(entry, tmpDir, args);
+    assert.strictEqual(migrated.status, 0, migrated.stdout + migrated.stderr);
+    assert.ok(!fs.existsSync(legacy));
+    assert.strictEqual(fs.readFileSync(path.join(work, 'ROADMAP.md'), 'utf8'), roadmap);
+    assert.deepStrictEqual(fs.readFileSync(path.join(work, 'phases', '01-pilot', 'PLAN.md')), plan);
+    assert.ok(fs.existsSync(path.join(work, 'migration-receipt.json')));
+    assert.ok(fs.existsSync(path.join(work, 'generation-manifest.json')));
+    assert.match(fs.readFileSync(gitignore, 'utf8'), /^\.work\/\.local\/$/m);
+  });
+
+  test('migration atomically replaces a read-only generation manifest', (t) => {
+    const legacy = path.join(tmpDir, '.planning');
+    const work = path.join(tmpDir, '.work');
+    const phase = path.join('phases', '01-pilot');
+    const manifestName = 'generation-manifest.json';
+    const manifestPath = path.join(legacy, manifestName);
+    const manifest = JSON.stringify({
+      templates: { delegates: {}, research: {}, codebase: {}, brownfieldChange: {}, root: {} },
+      roles: {},
+    });
+    const roadmap = '# Legacy roadmap\n';
+    const plan = '# Pilot plan\n';
+    writeFile(path.join(legacy, 'config.json'), '{"initVersion":"v1.1"}');
+    writeFile(path.join(legacy, 'ROADMAP.md'), roadmap);
+    writeFile(path.join(legacy, phase, 'PLAN.md'), plan);
+    writeFile(path.join(tmpDir, '.gitignore'), 'node_modules/\n');
+    writeFile(manifestPath, manifest);
+    for (const directory of [tmpDir, legacy, path.join(legacy, 'phases'), path.join(legacy, phase)]) {
+      fs.chmodSync(directory, 0o755);
+    }
+    fs.chmodSync(manifestPath, 0o444);
+
+    try {
+      if (process.platform === 'win32') {
+        const probe = path.join(legacy, 'manifest-replacement-probe');
+        writeFile(probe, manifest);
+        try {
+          fs.renameSync(probe, manifestPath);
+        } catch (error) {
+          if (!['EPERM', 'EACCES'].includes(error.code)) throw error;
+          t.skip(`This filesystem cannot rename over a read-only file (${error.code})`);
+          return;
+        } finally {
+          fs.rmSync(probe, { force: true });
+        }
+        fs.chmodSync(manifestPath, 0o444);
+      }
+
+      const migrated = runInstalled(path.join(ROOT, 'bin', 'gsdd.mjs'), tmpDir, ['setup', '--migrate', '--yes']);
+      assert.strictEqual(migrated.status, 0, migrated.stdout + migrated.stderr);
+      assert.ok(!fs.existsSync(legacy));
+      assert.strictEqual(fs.readFileSync(path.join(work, 'ROADMAP.md'), 'utf8'), roadmap);
+      assert.strictEqual(fs.readFileSync(path.join(work, phase, 'PLAN.md'), 'utf8'), plan);
+      const refreshedManifest = JSON.parse(fs.readFileSync(path.join(work, manifestName), 'utf8'));
+      assert.ok(refreshedManifest.generatedAt);
+      assert.ok(Object.keys(refreshedManifest.templates.root).length > 0);
+    } finally {
+      if (process.platform === 'win32' && fs.existsSync(manifestPath)) fs.chmodSync(manifestPath, 0o644);
+    }
+  });
+
+  test('migration leaves an identical read-only AGENTS.md untouched', async () => {
+    const { renderAgentsFileContent } = await import('../bin/lib/rendering.mjs');
+    const legacy = path.join(tmpDir, '.planning');
+    const work = path.join(tmpDir, '.work');
+    const phase = path.join('phases', '01-pilot');
+    const agentsPath = path.join(tmpDir, 'AGENTS.md');
+    const agents = renderAgentsFileContent({ stateDirName: '.work' });
+    const roadmap = '# Legacy roadmap\n';
+    const plan = '# Pilot plan\n';
+    writeFile(path.join(legacy, 'config.json'), '{"initVersion":"v1.1"}');
+    writeFile(path.join(legacy, 'ROADMAP.md'), roadmap);
+    writeFile(path.join(legacy, phase, 'PLAN.md'), plan);
+    writeFile(path.join(tmpDir, '.gitignore'), 'node_modules/\n');
+    writeFile(agentsPath, agents);
+    for (const directory of [tmpDir, legacy, path.join(legacy, 'phases'), path.join(legacy, phase)]) {
+      fs.chmodSync(directory, 0o755);
+    }
+    const originalMode = fs.statSync(agentsPath).mode;
+    fs.chmodSync(agentsPath, 0o444);
+    const readOnlyMode = fs.statSync(agentsPath).mode;
+
+    try {
+      const migrated = runInstalled(path.join(ROOT, 'bin', 'gsdd.mjs'), tmpDir, ['init', '--migrate', '--auto', '--tools', 'agents']);
+      assert.strictEqual(migrated.status, 0, migrated.stdout + migrated.stderr);
+      assert.ok(!fs.existsSync(legacy));
+      assert.strictEqual(fs.readFileSync(path.join(work, 'ROADMAP.md'), 'utf8'), roadmap);
+      assert.strictEqual(fs.readFileSync(path.join(work, phase, 'PLAN.md'), 'utf8'), plan);
+      assert.strictEqual(fs.readFileSync(agentsPath, 'utf8'), agents);
+      assert.strictEqual(fs.statSync(agentsPath).mode, readOnlyMode);
+      assert.ok(fs.existsSync(path.join(work, 'generation-manifest.json')));
+    } finally {
+      fs.chmodSync(agentsPath, originalMode);
+    }
+  });
+
   test('migration preflight preserves unowned legacy template bytes across retries', async () => {
     const legacy = path.join(tmpDir, '.planning');
     writeFile(path.join(legacy, 'config.json'), JSON.stringify({ initVersion: 'v1.1' }));

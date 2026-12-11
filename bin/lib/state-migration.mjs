@@ -1,5 +1,5 @@
 import { createHash } from 'crypto';
-import { lstatSync, readFileSync, readdirSync, renameSync } from 'fs';
+import { lstatSync, readFileSync, readdirSync, renameSync, unlinkSync } from 'fs';
 import { join, relative } from 'path';
 import { writeFileAtomic } from './atomic-write.mjs';
 import { readManifest } from './manifest.mjs';
@@ -7,6 +7,10 @@ import { LEGACY_SIGNATURE, resolveStateDir } from './state-dir.mjs';
 
 function normalizedRelative(root, filePath) {
   return relative(root, filePath).replace(/\\/g, '/');
+}
+
+function formatReceipt(receipt) {
+  return `${JSON.stringify(receipt, null, 2)}\n`;
 }
 
 function collectEntries(root, directory = root, entries = []) {
@@ -74,6 +78,7 @@ export function migrateLegacyState(root, {
     throw new Error(`Legacy state is not migratable (${state.status}${state.reason ? `: ${state.reason}` : ''}).`);
   }
 
+  const originalRoot = lstatSync(state.legacyDir);
   const digest = digestLegacyTree(state.legacyDir);
   const receipt = {
     schema_version: 1,
@@ -90,7 +95,7 @@ export function migrateLegacyState(root, {
 
   rename(state.legacyDir, state.dir);
   try {
-    writeReceipt(receiptPath, `${JSON.stringify(receipt, null, 2)}\n`);
+    writeReceipt(receiptPath, formatReceipt(receipt));
   } catch (error) {
     try {
       rename(state.dir, state.legacyDir);
@@ -100,5 +105,28 @@ export function migrateLegacyState(root, {
     throw error;
   }
 
-  return { receipt, receiptPath, state: resolveStateDir(root) };
+  return {
+    receipt,
+    receiptPath,
+    rollback(restoreWrites) {
+      const activeRoot = lstatSync(state.dir, { throwIfNoEntry: false });
+      const receiptStat = lstatSync(receiptPath, { throwIfNoEntry: false });
+      if (!activeRoot?.isDirectory() || activeRoot.dev !== originalRoot.dev || activeRoot.ino !== originalRoot.ino
+        || lstatSync(state.legacyDir, { throwIfNoEntry: false }) || !receiptStat?.isFile()
+        || readFileSync(receiptPath, 'utf8') !== formatReceipt(receipt)) {
+        throw new Error('Migration rollback refused because the planning roots or receipt changed.');
+      }
+      try {
+        restoreWrites();
+      } finally {
+        unlinkSync(receiptPath);
+        try {
+          rename(state.dir, state.legacyDir);
+        } catch (error) {
+          writeReceipt(receiptPath, formatReceipt(receipt));
+          throw error;
+        }
+      }
+    },
+  };
 }

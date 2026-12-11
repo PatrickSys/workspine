@@ -1,5 +1,7 @@
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, readdirSync, statSync, unlinkSync, writeFileSync, cpSync } from 'fs';
+import { existsSync, lstatSync, readFileSync, realpathSync, readdirSync, statSync } from 'fs';
 import { dirname, join, isAbsolute, relative, resolve, sep } from 'path';
+import { writeFileAtomic } from './atomic-write.mjs';
+import { chmodSync, cpSync, createMigrationWriteJournal, mkdirSync, unlinkSync, writeFileSync } from './migration-writes.mjs';
 import {
   buildPlanningCliHelperEntries,
   getDelegateContent,
@@ -133,10 +135,10 @@ function preflightInitState(ctx, { isAuto, preselectedConfig = null }) {
     : null;
   const selectedConfig = readSelectedConfig({ planningDir, isAuto, preselectedConfig });
   preflightCommitDocsOwnership(ctx.cwd, stateDirName, selectedConfig);
-  return { templatePlan, selectedConfig };
+  return templatePlan;
 }
 
-function preflightMigrationWriteTargets({ cwd, planningDir, briefSource }) {
+function validateMigrationDestinations({ cwd, planningDir, briefSource }) {
   const directories = new Set(['phases', 'research', 'templates', 'templates/roles', 'bin', ...WORK_STRUCTURE_DIRECTORIES]);
   const files = ['config.json', 'generation-manifest.json', 'migration-receipt.json', ...WORK_STRUCTURE_FILES];
   if (briefSource) files.push('PROJECT_BRIEF.md');
@@ -327,6 +329,8 @@ export function createCmdInit(ctx) {
     let state = resolveStateDir(initCtx.cwd);
     const promptApi = ctx.initPromptApi || createInitPromptApi();
     let interactiveSession;
+    let migrationWrites;
+    let migration;
 
     if (state.status === 'legacy_migratable') {
       let approved = wantsMigration;
@@ -348,8 +352,9 @@ export function createCmdInit(ctx) {
         // Validate the existing bytes before moving them. Keep stateDirName at
         // .work so generated content and tracking policy use the destination.
         // Init revalidates after the rename before applying the refresh plan.
+        const legacyCtx = { ...initCtx, planningDir: state.legacyDir };
         preflightInitState(
-          { ...initCtx, planningDir: state.legacyDir },
+          legacyCtx,
           { isAuto, preselectedConfig: interactiveSession.config },
         );
         const migrationAdapterTargets = getLocalAdapterTargets(
@@ -364,19 +369,12 @@ export function createCmdInit(ctx) {
           manifest: readManifest(state.legacyDir),
           stateDirName: initCtx.stateDirName,
         });
-        preflightPlanningCliHelpersReadOnly({ ...initCtx, planningDir: state.legacyDir });
-        preflightMigrationWriteTargets({ cwd: initCtx.cwd, planningDir: state.legacyDir, briefSource });
-        migrateLegacyState(initCtx.cwd);
+        preflightPlanningCliHelpersReadOnly(legacyCtx);
+        validateMigrationDestinations({ ...legacyCtx, briefSource });
+        migrationWrites = createMigrationWriteJournal(initCtx.cwd, writeFileAtomic);
+        migration = migrateLegacyState(initCtx.cwd);
       } catch (error) {
         console.error(`ERROR: Legacy state migration failed: ${error.message}`);
-        process.exitCode = 1;
-        return;
-      }
-      initCtx = contextAtWorkspaceRoot(initCtx, initCtx.cwd);
-      state = resolveStateDir(initCtx.cwd);
-      const postMigrationGate = stateAuthorityGate(state);
-      if (!postMigrationGate.allowed || state.status !== 'current') {
-        console.error(`ERROR: Migration did not establish an active .work/ root${postMigrationGate.message ? `: ${postMigrationGate.message}` : '.'}`);
         process.exitCode = 1;
         return;
       }
@@ -389,28 +387,54 @@ export function createCmdInit(ctx) {
       }
     }
 
-    interactiveSession ??= await resolveInteractiveInitSession({
-      ctx: initCtx,
-      promptApi,
-      parsedTools,
-      isAuto,
-    });
+    try {
+      if (migration) {
+        initCtx = contextAtWorkspaceRoot(initCtx, initCtx.cwd);
+        state = resolveStateDir(initCtx.cwd);
+        const gate = stateAuthorityGate(state);
+        if (!gate.allowed || state.status !== 'current') {
+          throw new Error(`Migration did not establish an active .work/ root${gate.message ? `: ${gate.message}` : '.'}`);
+        }
+      }
+      interactiveSession ??= await resolveInteractiveInitSession({
+        ctx: initCtx,
+        promptApi,
+        parsedTools,
+        isAuto,
+      });
+      const initialize = () => initializeWorkspace(initCtx, { interactiveSession, isAuto, promptApi, briefSource });
+      const completed = await (migration ? migrationWrites.run(initialize) : initialize());
+      if (completed || !migration) return;
+    } catch (error) {
+      if (!migration) throw error;
+      console.error(`ERROR: Legacy state migration failed: ${error.message}`);
+    }
+
+    process.exitCode = 1;
+    try {
+      migration.rollback(migrationWrites.restore);
+      console.error('Restored .planning/. Resolve the error and retry migration.');
+    } catch (error) {
+      console.error(`ERROR: Migration rollback failed: ${error.message}`);
+    }
+  };
+
+  async function initializeWorkspace(initCtx, { interactiveSession, isAuto, promptApi, briefSource }) {
     const { planningDir, stateDirName } = initCtx;
 
     const existed = existsSync(planningDir);
     // Existing state is consumer data. Validate template ownership and tracking
     // policy before mkdir/config/generated-surface writes can change anything.
     let templatePlan;
-    let selectedConfig;
     try {
-      ({ templatePlan, selectedConfig } = preflightInitState(initCtx, {
+      templatePlan = preflightInitState(initCtx, {
         isAuto,
         preselectedConfig: interactiveSession.config,
-      }));
+      });
     } catch (error) {
       console.error(`ERROR: ${error.message}`);
       process.exitCode = 1;
-      return;
+      return false;
     }
     const initAdapterTargets = getLocalAdapterTargets(
       initCtx.adapters,
@@ -434,7 +458,7 @@ export function createCmdInit(ctx) {
       }
       console.error(`ERROR: ${error.message}`);
       process.exitCode = 1;
-      return;
+      return false;
     }
     mkdirSync(join(planningDir, 'phases'), { recursive: true });
     mkdirSync(join(planningDir, 'research'), { recursive: true });
@@ -456,7 +480,7 @@ export function createCmdInit(ctx) {
     // after the earlier read-only preflight snapshot. Re-read the persisted
     // config so tracking behavior and the final summary describe the bytes that
     // were actually selected/written, including compatibility-medium partials.
-    selectedConfig = readSelectedConfig({ planningDir, isAuto, preselectedConfig: null });
+    const selectedConfig = readSelectedConfig({ planningDir, isAuto, preselectedConfig: null });
     if (!selectedConfig.commitDocs) {
       ensureGitignoreEntry(initCtx.cwd, `${stateDirName}/`, `  - ensured ${stateDirName}/ is gitignored`);
     }
@@ -518,7 +542,8 @@ export function createCmdInit(ctx) {
     console.log(`After owner approval: ${workflowId('execute')} -> ${workflowId('verify')}.`);
     console.log(`${workflowId('quick')} is the lighter shortcut; ${workflowId('new-project')} is for fuzzy or broader scope.`);
     console.log('\nSetup complete — this session will now exit.');
-  };
+    return true;
+  }
 }
 
 export function createCmdUpdate(ctx) {

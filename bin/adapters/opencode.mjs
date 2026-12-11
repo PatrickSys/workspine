@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
+import { existsSync, readFileSync } from 'fs';
+import { mkdirSync, writeFileSync } from '../lib/migration-writes.mjs';
 import os from 'os';
 import { join } from 'path';
 import {

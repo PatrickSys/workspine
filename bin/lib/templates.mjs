@@ -1,7 +1,8 @@
 // templates.mjs - Project template and role installation/refresh helpers
 
 import { createHash } from 'crypto';
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, unlinkSync } from 'fs';
+import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync } from 'fs';
+import { mkdirSync, unlinkSync } from './migration-writes.mjs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'path';
 import { fileHash, readManifest } from './manifest.mjs';
 import { writeFileAtomic } from './atomic-write.mjs';
@@ -316,12 +317,11 @@ export function validateTemplateSources({ distilledDir, agentsDir }) {
 
 /** Fresh install remains intentionally simple; only source-listed files become owned. */
 export function installProjectTemplates({ planningDir, distilledDir, agentsDir, stateDirName = '.work' }) {
-  validateTemplateSources({ distilledDir, agentsDir });
+  const { templates, roles } = planProjectTemplateInstall({ planningDir, distilledDir, agentsDir });
   const localTemplatesDir = join(planningDir, 'templates');
-  const globalTemplatesDir = join(distilledDir, 'templates');
   const stateName = basename(planningDir);
-  if (!existsSync(localTemplatesDir) && existsSync(globalTemplatesDir)) {
-    copyTemplateTree(globalTemplatesDir, localTemplatesDir, { stateDirName });
+  if (templates.length > 0) {
+    applyTemplateInstall(templates, { stateDirName });
     console.log(`  - copied templates to ${stateName}/templates/`);
   } else if (existsSync(localTemplatesDir)) {
     console.log(`  - ${stateName}/templates/ already exists`);
@@ -329,13 +329,29 @@ export function installProjectTemplates({ planningDir, distilledDir, agentsDir, 
     console.log('  - WARN: missing distilled/templates/; cannot copy templates');
   }
   const localRolesDir = join(localTemplatesDir, 'roles');
-  if (!existsSync(localRolesDir) && existsSync(agentsDir)) {
-    mkdirSync(localRolesDir, { recursive: true });
-    for (const file of listRoleFiles(agentsDir)) copyTemplateFile(join(agentsDir, file), join(localRolesDir, file), { stateDirName });
+  if (roles.length > 0) {
+    applyTemplateInstall(roles, { stateDirName });
     console.log(`  - copied role contracts to ${stateName}/templates/roles/`);
   } else if (existsSync(localRolesDir)) {
     console.log(`  - ${stateName}/templates/roles/ already exists`);
   }
+}
+
+function planProjectTemplateInstall({ planningDir, distilledDir, agentsDir }) {
+  validateTemplateSources({ distilledDir, agentsDir });
+  const localTemplatesDir = join(planningDir, 'templates');
+  const globalTemplatesDir = join(distilledDir, 'templates');
+  const localRolesDir = join(localTemplatesDir, 'roles');
+  const templates = !existsSync(localTemplatesDir) && existsSync(globalTemplatesDir)
+    ? planTemplateTree(globalTemplatesDir, localTemplatesDir)
+    : [];
+  const roles = !existsSync(localRolesDir) && existsSync(agentsDir)
+    && !templates.some(({ path }) => path === localRolesDir)
+    ? [{ path: localRolesDir, directory: true }, ...listRoleFiles(agentsDir).map((file) => ({
+      source: join(agentsDir, file), path: join(localRolesDir, file),
+    }))]
+    : [];
+  return { templates, roles };
 }
 
 export function explicitTemplateOwnership({ planningDir, distilledDir, agentsDir, stateDirName = '.work' }) {
@@ -356,32 +372,28 @@ function copyTemplateFile(srcPath, destPath, options) {
   writeFileAtomic(destPath, sourceTemplateBytes(srcPath, options));
 }
 
-function copyTemplateTree(srcDir, destDir, options) {
-  validateTemplateTree(srcDir);
-  copyValidatedTemplateTree(srcDir, destDir, options);
-}
-
-function validateTemplateTree(srcDir) {
+function planTemplateTree(srcDir, destDir) {
   const sourceStat = lstatSync(srcDir);
   if (sourceStat.isSymbolicLink() || !sourceStat.isDirectory()) {
     throw new Error('Refusing template install: framework template tree must be a real directory. Repair the installation and retry.');
   }
+  const targets = [{ path: destDir, directory: true }];
   for (const entry of readdirSync(srcDir)) {
     const srcPath = join(srcDir, entry);
+    const destPath = join(destDir, entry);
     const stat = lstatSync(srcPath);
     if (stat.isSymbolicLink() || (!stat.isDirectory() && !stat.isFile())) {
       throw new Error(`Refusing template install: framework template ${entry} must be a regular file or real directory. Repair the installation and retry.`);
     }
-    if (stat.isDirectory()) validateTemplateTree(srcPath);
+    if (stat.isDirectory()) targets.push(...planTemplateTree(srcPath, destPath));
+    else targets.push({ source: srcPath, path: destPath });
   }
+  return targets;
 }
 
-function copyValidatedTemplateTree(srcDir, destDir, options) {
-  mkdirSync(destDir, { recursive: true });
-  for (const entry of readdirSync(srcDir)) {
-    const srcPath = join(srcDir, entry);
-    const destPath = join(destDir, entry);
-    if (lstatSync(srcPath).isDirectory()) copyValidatedTemplateTree(srcPath, destPath, options);
-    else copyTemplateFile(srcPath, destPath, options);
+function applyTemplateInstall(targets, options) {
+  for (const { path, directory, source } of targets) {
+    if (directory) mkdirSync(path, { recursive: true });
+    else copyTemplateFile(source, path, options);
   }
 }

@@ -16,6 +16,7 @@ const HELPER_LIB_FILES = Object.freeze([
   'git-identity.mjs',
   'lifecycle-preflight.mjs',
   'lifecycle-state.mjs',
+  'migration-writes.mjs',
   'next.mjs',
   'phase.mjs',
   'state-dir.mjs',
