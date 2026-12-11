@@ -1,7 +1,7 @@
 import { existsSync, lstatSync, readFileSync, realpathSync, readdirSync, statSync } from 'fs';
 import { dirname, join, isAbsolute, relative, resolve, sep } from 'path';
 import { writeFileAtomic } from './atomic-write.mjs';
-import { chmodSync, cpSync, createMigrationWriteJournal, mkdirSync, unlinkSync, writeFileSync } from './migration-writes.mjs';
+import { chmodSync, cpSync, createMigrationWriteJournal, listMigrationRecoveryDirectories, mkdirSync, unlinkSync, writeFileSync } from './migration-writes.mjs';
 import {
   buildPlanningCliHelperEntries,
   getDelegateContent,
@@ -263,6 +263,13 @@ export function preflightLocalUpdateRepair(ctx) {
   }
 }
 
+function warnRetainedMigrationRecovery(root) {
+  const directories = listMigrationRecoveryDirectories(root);
+  if (directories.length > 0) {
+    console.error(`WARNING: Retained migration recovery directories: ${directories.join(', ')}. Run \`npx -y workspine health\` for details.`);
+  }
+}
+
 export function createCmdInit(ctx) {
   return async function cmdInit(...initArgs) {
     // A15-44: fail before any write when a flag is unknown, duplicated, or missing its value.
@@ -326,6 +333,7 @@ export function createCmdInit(ctx) {
       return;
     }
 
+    warnRetainedMigrationRecovery(initCtx.cwd);
     let state = resolveStateDir(initCtx.cwd);
     const promptApi = ctx.initPromptApi || createInitPromptApi();
     let interactiveSession;
@@ -388,6 +396,7 @@ export function createCmdInit(ctx) {
       }
     }
 
+    let initializedConfig;
     try {
       if (migration) {
         initCtx = contextAtWorkspaceRoot(initCtx, initCtx.cwd);
@@ -406,7 +415,9 @@ export function createCmdInit(ctx) {
       const initialize = () => initializeWorkspace(initCtx, {
         interactiveSession, isAuto, promptApi, briefSource, isMigration: Boolean(migration),
       });
-      await (migration ? migrationWrites.run(initialize) : initialize());
+      const selectedConfig = await (migration ? migrationWrites.run(initialize) : initialize());
+      migration?.complete();
+      initializedConfig = selectedConfig;
     } catch (error) {
       if (!migration) throw error;
       console.error(`ERROR: Legacy state migration failed: ${String(error?.message ?? error)}`);
@@ -435,6 +446,8 @@ export function createCmdInit(ctx) {
         console.error(`WARNING: Could not remove migration recovery files: ${String(error?.message ?? error)}`);
       }
     }
+
+    if (initializedConfig) printInitializationSuccess(initializedConfig, interactiveSession);
   };
 
   async function initializeWorkspace(initCtx, { interactiveSession, isAuto, promptApi, briefSource, isMigration }) {
@@ -552,7 +565,10 @@ export function createCmdInit(ctx) {
     applyObsoleteRuntimeHelperCleanup(planningDir, runtimeGeneration.obsoleteRuntimeHelpers);
     writeManifest(planningDir, manifest);
     console.log('  - wrote generation manifest');
+    return selectedConfig;
+  }
 
+  function printInitializationSuccess(selectedConfig, interactiveSession) {
     console.log('\n\x1B[1m\x1B[32m✓ Workspine initialized.\x1B[0m');
     printInitSummary(selectedConfig);
     console.log('Start with one small planned change:\n');
@@ -561,7 +577,6 @@ export function createCmdInit(ctx) {
     console.log(`After owner approval: ${workflowId('execute')} -> ${workflowId('verify')}.`);
     console.log(`${workflowId('quick')} is the lighter shortcut; ${workflowId('new-project')} is for fuzzy or broader scope.`);
     console.log('\nSetup complete — this session will now exit.');
-    return true;
   }
 }
 
@@ -574,6 +589,7 @@ export function createCmdUpdate(ctx) {
       process.exitCode = 1;
       return;
     }
+    warnRetainedMigrationRecovery(ctx.cwd);
     const gate = stateAuthorityGate(resolveStateDir(ctx.cwd));
     if (!gate.allowed) {
       console.error(`ERROR: ${gate.message}`);

@@ -3,7 +3,7 @@
 // IMPORTANT: No module-scope process.cwd() — ESM caching means sub-modules
 // evaluate once, so CWD must be computed inside function bodies.
 
-import { existsSync, readFileSync, readdirSync } from 'fs';
+import { existsSync, lstatSync, readFileSync, readdirSync } from 'fs';
 import { join, relative } from 'path';
 import { readManifest, detectModifications } from './manifest.mjs';
 import { output } from './cli-utils.mjs';
@@ -26,10 +26,52 @@ import {
 } from './init-flow.mjs';
 import { resolveWorkspaceContext } from './workspace-root.mjs';
 import { stateAuthorityGate } from './state-dir.mjs';
+import { hasUnfinishedMigration } from './state-migration.mjs';
+import { listMigrationRecoveryDirectories } from './migration-writes.mjs';
 import { WORKFLOW_ID_PREFIX } from './workflows.mjs';
 
 function statePath(stateDirName, relativePath = '') {
   return relativePath ? `${stateDirName}/${relativePath}` : stateDirName;
+}
+
+function describeRecoveryDirectory(root, directory) {
+  const recoveryPath = join(root, directory);
+  try {
+    const notePath = join(recoveryPath, 'recovery.json');
+    if (!lstatSync(notePath).isFile()) throw new Error('Invalid recovery note');
+    const { firstError, files } = JSON.parse(readFileSync(notePath, 'utf8'));
+    if (typeof firstError !== 'string' || !Array.isArray(files)) throw new Error('Invalid recovery note');
+    const kept = files.map(({ original, backup }) => `${original} in ${directory}/${backup}`);
+    return `Migration recovery directory ${directory}/. First error: ${firstError}. Files kept: ${kept.join(', ') || 'none listed'}.`;
+  } catch {
+    const filesPath = join(recoveryPath, 'files');
+    let kept = 'unknown';
+    try {
+      if (lstatSync(filesPath, { throwIfNoEntry: false })?.isDirectory()) {
+        const files = readdirSync(filesPath, { recursive: true, withFileTypes: true });
+        kept = files.filter((entry) => entry.isFile())
+          .map((entry) => relative(root, join(entry.parentPath, entry.name)).replace(/\\/g, '/'))
+          .sort().join(', ') || 'none found';
+      }
+    } catch {
+      // The directory is still evidence even if the backup inventory is unreadable.
+    }
+    return `Migration recovery directory ${directory}/. recovery.json unavailable. Files kept: ${kept}.`;
+  }
+}
+
+function migrationRecoveryWarnings(root, planningDir, stateDirName) {
+  const warnings = listMigrationRecoveryDirectories(root).map((directory) => ({
+    id: 'W13', severity: 'WARN', message: describeRecoveryDirectory(root, directory),
+    fix: `Preserve ${directory}/ and review its backups before retrying setup.`,
+  }));
+  if (hasUnfinishedMigration(planningDir)) {
+    warnings.unshift({
+      id: 'W13', severity: 'WARN', message: `${statePath(stateDirName, 'migration-receipt.json')} is pending or could not be verified as complete.`,
+      fix: 'Inspect the migration receipt and preserve the workspace state before retrying setup.',
+    });
+  }
+  return warnings;
 }
 
 /**
@@ -105,33 +147,33 @@ export function buildHealthReport(ctx, healthArgs = []) {
       };
     }
 
+    const warnings = migrationRecoveryWarnings(workspaceRoot, planningDir, stateDirName);
     const authorityGate = stateAuthorityGate(state);
     if (!authorityGate.allowed) {
       return {
         status: 'broken',
         errors: [{ id: 'E1', severity: 'ERROR', message: authorityGate.message, fix: authorityGate.message }],
-        warnings: [],
+        warnings,
         info: [],
         humanMessage: authorityGate.message,
       };
     }
     const cwd = workspaceRoot;
     const frameworkSourceMode = isFrameworkSourceRepo(cwd);
-    const healthCheckIds = ['E1', 'E2', 'E3', 'E4', 'E5', 'E6', 'E7', 'E8', 'E9', 'W1', 'W2', 'W3', 'W4', 'W5', 'W6', ...TRUTH_CHECK_IDS, 'I1', 'I2', 'I3'];
+    const healthCheckIds = ['E1', 'E2', 'E3', 'E4', 'E5', 'E6', 'E7', 'E8', 'E9', 'W1', 'W2', 'W3', 'W4', 'W5', 'W6', ...TRUTH_CHECK_IDS, 'W13', 'I1', 'I2', 'I3'];
 
     // Pre-init guard
     if (!existsSync(join(planningDir, 'config.json'))) {
       return {
         status: 'broken',
         errors: [{ id: 'E1', severity: 'ERROR', message: `${statePath(stateDirName, 'config.json')} missing`, fix: 'Run `npx -y workspine setup`' }],
-        warnings: [],
+        warnings,
         info: [],
         humanMessage: 'Not initialized. Run `npx -y workspine setup`.',
       };
     }
 
     const errors = [];
-    const warnings = [];
     const info = [];
 
     // --- ERROR checks ---
@@ -455,20 +497,18 @@ export function createCmdHealth(ctx) {
 
     if (jsonMode) {
       output(printableReport);
-    } else if (report.humanMessage) {
-      console.log(report.humanMessage);
     } else {
-      console.log(`\nWorkspine health - workspace integrity check\n`);
-      if (report.errors.length > 0) {
+      if (report.humanMessage) {
+        console.log(report.humanMessage);
+      } else {
+        console.log(`\nWorkspine health - workspace integrity check\n`);
         for (const e of report.errors) console.log(`  ERROR: [${e.id}] ${e.message}\n    Fix: ${e.fix}`);
       }
-      if (report.warnings.length > 0) {
-        for (const w of report.warnings) console.log(`  WARN:  [${w.id}] ${w.message}\n    Fix: ${w.fix}`);
-      }
-      if (report.info.length > 0) {
+      for (const w of report.warnings) console.log(`  WARN:  [${w.id}] ${w.message}\n    Fix: ${w.fix}`);
+      if (!report.humanMessage) {
         for (const i of report.info) console.log(`  INFO:  [${i.id}] ${i.message}${i.fix ? `\n    Fix: ${i.fix}` : ''}`);
+        console.log(`\n  Verdict: ${report.status.toUpperCase()}\n`);
       }
-      console.log(`\n  Verdict: ${report.status.toUpperCase()}\n`);
     }
   };
 }

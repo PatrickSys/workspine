@@ -52,17 +52,25 @@ export function digestLegacyTree(legacyDir) {
 export function hasUnfinishedMigration(workDir) {
   const receiptPath = join(workDir, 'migration-receipt.json');
   try {
+    if (!lstatSync(workDir, { throwIfNoEntry: false })?.isDirectory()) return false;
     const receiptStat = lstatSync(receiptPath, { throwIfNoEntry: false });
     if (!receiptStat) return false;
     if (!receiptStat.isFile()) return true;
 
-    const migratedAt = JSON.parse(readFileSync(receiptPath, 'utf8'))?.migrated_at;
-    const generatedAt = readManifest(workDir)?.generatedAt;
-    if (typeof migratedAt !== 'string' || typeof generatedAt !== 'string') return true;
+    const receipt = JSON.parse(readFileSync(receiptPath, 'utf8'));
+    if (receipt?.schema_version !== 1 || receipt.signature !== LEGACY_SIGNATURE) return true;
+    if (receipt.status !== undefined) return receipt.status !== 'complete';
 
-    const migrated = Date.parse(migratedAt);
-    const generated = Date.parse(generatedAt);
-    return Number.isNaN(migrated) || Number.isNaN(generated) || generated < migrated;
+    // Older receipts have no status. A manifest-owned launcher generated for
+    // .work is evidence of the final generation pass, unlike a legacy timestamp.
+    const helper = 'bin/gsdd.mjs';
+    const expectedHash = readManifest(workDir)?.runtimeHelpers?.[helper];
+    if (typeof expectedHash !== 'string') return true;
+    const helperPath = join(workDir, helper);
+    if (!lstatSync(join(workDir, 'bin')).isDirectory() || !lstatSync(helperPath).isFile()) return true;
+    const bytes = readFileSync(helperPath);
+    return !bytes.includes('Usage: node .work/bin/gsdd.mjs ')
+      || createHash('sha256').update(bytes).digest('hex') !== expectedHash;
   } catch {
     return true;
   }
@@ -82,6 +90,7 @@ export function migrateLegacyState(root, {
   const digest = digestLegacyTree(state.legacyDir);
   const receipt = {
     schema_version: 1,
+    status: 'pending',
     signature: LEGACY_SIGNATURE,
     source: '.planning',
     destination: '.work',
@@ -100,22 +109,30 @@ export function migrateLegacyState(root, {
     try {
       rename(state.dir, state.legacyDir);
     } catch (rollbackError) {
-      throw new AggregateError([error, rollbackError], `${error.message}\nCould not restore .planning/: ${rollbackError.message}`);
+      throw new AggregateError([error, rollbackError], `${String(error?.message ?? error)}\nCould not restore .planning/: ${String(rollbackError?.message ?? rollbackError)}`);
     }
     throw error;
+  }
+
+  function assertUnchanged(action) {
+    const activeRoot = lstatSync(state.dir, { throwIfNoEntry: false });
+    const receiptStat = lstatSync(receiptPath, { throwIfNoEntry: false });
+    if (!activeRoot?.isDirectory() || activeRoot.dev !== originalRoot.dev || activeRoot.ino !== originalRoot.ino
+      || lstatSync(state.legacyDir, { throwIfNoEntry: false }) || !receiptStat?.isFile()
+      || readFileSync(receiptPath, 'utf8') !== formatReceipt(receipt)) {
+      throw new Error(`Migration ${action} refused because the planning roots or receipt changed.`);
+    }
   }
 
   return {
     receipt,
     receiptPath,
+    complete() {
+      assertUnchanged('completion');
+      writeReceipt(receiptPath, formatReceipt({ ...receipt, status: 'complete' }));
+    },
     rollback(restoreWrites) {
-      const activeRoot = lstatSync(state.dir, { throwIfNoEntry: false });
-      const receiptStat = lstatSync(receiptPath, { throwIfNoEntry: false });
-      if (!activeRoot?.isDirectory() || activeRoot.dev !== originalRoot.dev || activeRoot.ino !== originalRoot.ino
-        || lstatSync(state.legacyDir, { throwIfNoEntry: false }) || !receiptStat?.isFile()
-        || readFileSync(receiptPath, 'utf8') !== formatReceipt(receipt)) {
-        throw new Error('Migration rollback refused because the planning roots or receipt changed.');
-      }
+      assertUnchanged('rollback');
       restoreWrites();
       unlinkSync(receiptPath);
       try {
@@ -124,7 +141,7 @@ export function migrateLegacyState(root, {
         try {
           writeReceipt(receiptPath, formatReceipt(receipt));
         } catch (receiptError) {
-          throw new AggregateError([error, receiptError], `${error.message}\n${receiptError.message}`);
+          throw new AggregateError([error, receiptError], `${String(error?.message ?? error)}\n${String(receiptError?.message ?? receiptError)}`);
         }
         throw error;
       }
