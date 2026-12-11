@@ -4,7 +4,7 @@ const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 const { isDeepStrictEqual } = require('node:util');
-const { advanceUpstream, cleanup, createTempProject, initTrackedWorkspace, runCliAsMain, withEnv } = require('./gsdd.helpers.cjs');
+const { advanceUpstream, cleanup, createTempProject, git, initTrackedWorkspace, runCliAsMain, withEnv } = require('./gsdd.helpers.cjs');
 
 const CLI_PATH = path.join(__dirname, '..', 'bin', 'gsdd.mjs');
 const RISK = 'canonical_dirty_behind_upstream';
@@ -97,6 +97,74 @@ function snapshot(root) {
   visit('');
   return entries;
 }
+
+test('lifecycle-preflight refuses a stale nested workspace in a linked worktree', async (t) => {
+  const root = createTempProject();
+  t.after(() => cleanup(root));
+
+  await withEnv({ GSDD_UPDATE_AWARENESS: '0' }, async () => {
+    const primary = path.join(root, 'primary');
+    const nested = path.join('packages', 'app');
+    const app = path.join(primary, nested);
+    const work = path.join(app, '.work');
+    fs.mkdirSync(app, { recursive: true });
+    const init = await runCliAsMain(app, ['init', '--auto', '--tools', 'agents']);
+    assert.equal(init.exitCode, 0, init.output);
+    fs.writeFileSync(path.join(work, 'ROADMAP.md'), '# Roadmap\n\n- [ ] **Phase 1: First**\n');
+    fs.writeFileSync(path.join(work, 'state.json'), '{"current_state":"plan"}\n');
+    const firstPhase = await runCliAsMain(app, ['scaffold', 'phase', '1', 'first']);
+    assert.equal(firstPhase.exitCode, 0, firstPhase.output);
+
+    git(primary, ['init', '-b', 'main']);
+    git(primary, ['add', '-A']);
+    git(primary, ['add', '-f', path.join(nested, '.work')]);
+    git(primary, ['-c', 'user.name=Fixture', '-c', 'user.email=fixture', 'commit', '-m', 'initial']);
+    git(primary, ['branch', 'topic']);
+
+    const remote = path.join(root, 'remote.git');
+    const clone = path.join(root, 'clone');
+    git(root, ['init', '--bare', '-b', 'main', remote]);
+    git(primary, ['remote', 'add', 'origin', remote]);
+    git(primary, ['push', '-u', 'origin', 'main', 'topic']);
+    git(root, ['clone', '-b', 'topic', remote, clone]);
+    fs.writeFileSync(path.join(clone, 'upstream.txt'), 'Remote edit\n');
+    git(clone, ['add', 'upstream.txt']);
+    git(clone, ['-c', 'user.name=Fixture', '-c', 'user.email=fixture', 'commit', '-m', 'remote change']);
+    git(clone, ['push']);
+    git(primary, ['fetch', 'origin']);
+
+    const linked = path.join(root, 'linked');
+    git(primary, ['worktree', 'add', linked, 'topic']);
+    const linkedApp = path.join(linked, nested);
+    const linkedWork = path.join(linkedApp, '.work');
+    fs.appendFileSync(path.join(linkedWork, 'ROADMAP.md'), '\nLocal edit\n');
+    const statePath = path.join(linkedWork, 'state.json');
+    const before = fs.readFileSync(statePath);
+    const helperPath = path.join(linkedWork, 'bin', 'gsdd.mjs');
+
+    const preflight = spawnSync(process.execPath, [helperPath, 'lifecycle-preflight', 'plan', '1', '--json'], {
+      cwd: linkedApp,
+      encoding: 'utf8',
+    });
+    const scaffold = await runCliAsMain(linkedApp, ['scaffold', 'phase', '2', 'second']);
+    assert.equal(scaffold.exitCode, 1, scaffold.output);
+    assert.ok(scaffold.output.includes(RISK), scaffold.output);
+    assert.ifError(preflight.error);
+    assert.equal(preflight.status, 1, preflight.stderr || preflight.stdout);
+    const report = JSON.parse(preflight.stdout);
+    assert.equal(report.status, 'blocked');
+    assert.equal(report.blockers.filter((entry) => entry.code === RISK).length, 1);
+    assert.deepEqual(fs.readFileSync(statePath), before);
+
+    const controlMap = spawnSync(process.execPath, [helperPath, 'control-map', '--json'], {
+      cwd: linkedApp,
+      encoding: 'utf8',
+    });
+    assert.ifError(controlMap.error);
+    assert.equal(controlMap.status, 0, controlMap.stderr || controlMap.stdout);
+    assert.ok(JSON.parse(controlMap.stdout).risks.some((risk) => risk.code === RISK && risk.branch === 'topic'));
+  });
+});
 
 test('stale writer catalog covers public and generated helper commands', async (t) => {
   const root = createTempProject();
