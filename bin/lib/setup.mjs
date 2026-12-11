@@ -165,12 +165,15 @@ export function createCmdSetup(ctx) {
     if (recoveryDirectories === null) {
       return fail(`${migrationRecoveryListingError(root)} No files were written. Run \`npx -y workspine health\` to inspect the state before retrying.`);
     }
-    if (recoveryDirectories.length > 0 && !(state.status === 'current' && recovery.receipt === 'complete')) {
-      return fail(MIGRATION_RECOVERY_REFUSAL);
+    if (recoveryDirectories.length > 0) {
+      if (state.status !== 'current' || !['complete', 'historical'].includes(recovery.receipt)) {
+        return fail(MIGRATION_RECOVERY_REFUSAL);
+      }
+      console.error(`WARNING: Retained migration recovery directories: ${recoveryDirectories.join(', ')}. Run \`npx -y workspine health\` for details.`);
     }
     if (state.status === 'current') {
-      if (!dryRun) clearStaleMigrationRecord(state, recovery);
-      const noWrites = dryRun || !recovery.staleMarker ? ' No files were written.' : '';
+      const removedMarker = !dryRun && clearStaleMigrationRecord(state, recovery);
+      const noWrites = removedMarker ? '' : ' No files were written.';
       console.log(`Workspine state already exists at ${root}.${noWrites} Run \`npx -y workspine update\` to refresh generated surfaces or \`npx -y workspine health\` to inspect it.`);
       return;
     }

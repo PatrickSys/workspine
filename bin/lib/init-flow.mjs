@@ -409,7 +409,6 @@ export function createCmdInit(ctx) {
         process.exitCode = 1;
         return;
       }
-      clearStaleMigrationRecord(state, recovery);
     }
 
     let initializedConfig;
@@ -429,7 +428,7 @@ export function createCmdInit(ctx) {
         isAuto,
       });
       const initialize = () => initializeWorkspace(initCtx, {
-        interactiveSession, isAuto, promptApi, briefSource, isMigration: Boolean(migration), recovery,
+        interactiveSession, isAuto, promptApi, briefSource, isMigration: Boolean(migration), state, recovery,
       });
       const selectedConfig = await (migration ? migrationWrites.run(initialize) : initialize());
       migration?.complete();
@@ -473,7 +472,7 @@ export function createCmdInit(ctx) {
     if (initializedConfig) printInitializationSuccess(initializedConfig, interactiveSession);
   };
 
-  async function initializeWorkspace(initCtx, { interactiveSession, isAuto, promptApi, briefSource, isMigration, recovery }) {
+  async function initializeWorkspace(initCtx, { interactiveSession, isAuto, promptApi, briefSource, isMigration, state, recovery }) {
     const { planningDir, stateDirName } = initCtx;
 
     const existed = existsSync(planningDir);
@@ -507,6 +506,7 @@ export function createCmdInit(ctx) {
       });
       preflightPlanningCliHelpersReadOnly(initCtx);
       recordHistoricalMigrationCompletion(planningDir, recovery);
+      clearStaleMigrationRecord(state, recovery);
       applyAdapterRecovery(adapterPlan);
     } catch (error) {
       if (isMigration || String(error?.message || error).startsWith('Refusing to write generated runtime helper')) {
@@ -623,7 +623,6 @@ export function createCmdUpdate(ctx) {
       process.exitCode = 1;
       return;
     }
-    if (!isDry) clearStaleMigrationRecord(state, recovery);
     // Ordinary update is the one manifest-owned reconciliation route. Selectors were an unsafe
     // partial-update escape hatch: templates, helpers, skills, and every owned adapter move
     // together through the existing preflight/writer seams.
@@ -688,6 +687,7 @@ export function createCmdUpdate(ctx) {
       preflightPlanningCliHelpersReadOnly(ctx);
       if (!isDry) {
         recordHistoricalMigrationCompletion(planningDir, recovery);
+        clearStaleMigrationRecord(state, recovery);
         applyAdapterRecovery(adapterPlan);
       }
       if (templatePlan) templateOwnership = applyTemplateRefresh(templatePlan, { isDry });
