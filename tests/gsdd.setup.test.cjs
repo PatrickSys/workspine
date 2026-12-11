@@ -284,6 +284,57 @@ describe('gsdd setup facade', () => {
     assert.match(fs.readFileSync(gitignore, 'utf8'), /^\.work\/\.local\/$/m);
   });
 
+  test('migration atomically replaces a read-only generation manifest', (t) => {
+    const legacy = path.join(tmpDir, '.planning');
+    const work = path.join(tmpDir, '.work');
+    const phase = path.join('phases', '01-pilot');
+    const manifestName = 'generation-manifest.json';
+    const manifestPath = path.join(legacy, manifestName);
+    const manifest = JSON.stringify({
+      templates: { delegates: {}, research: {}, codebase: {}, brownfieldChange: {}, root: {} },
+      roles: {},
+    });
+    const roadmap = '# Legacy roadmap\n';
+    const plan = '# Pilot plan\n';
+    writeFile(path.join(legacy, 'config.json'), '{"initVersion":"v1.1"}');
+    writeFile(path.join(legacy, 'ROADMAP.md'), roadmap);
+    writeFile(path.join(legacy, phase, 'PLAN.md'), plan);
+    writeFile(path.join(tmpDir, '.gitignore'), 'node_modules/\n');
+    writeFile(manifestPath, manifest);
+    for (const directory of [tmpDir, legacy, path.join(legacy, 'phases'), path.join(legacy, phase)]) {
+      fs.chmodSync(directory, 0o755);
+    }
+    fs.chmodSync(manifestPath, 0o444);
+
+    try {
+      if (process.platform === 'win32') {
+        const probe = path.join(legacy, 'manifest-replacement-probe');
+        writeFile(probe, manifest);
+        try {
+          fs.renameSync(probe, manifestPath);
+        } catch (error) {
+          if (!['EPERM', 'EACCES'].includes(error.code)) throw error;
+          t.skip(`This filesystem cannot rename over a read-only file (${error.code})`);
+          return;
+        } finally {
+          fs.rmSync(probe, { force: true });
+        }
+        fs.chmodSync(manifestPath, 0o444);
+      }
+
+      const migrated = runInstalled(path.join(ROOT, 'bin', 'gsdd.mjs'), tmpDir, ['setup', '--migrate', '--yes']);
+      assert.strictEqual(migrated.status, 0, migrated.stdout + migrated.stderr);
+      assert.ok(!fs.existsSync(legacy));
+      assert.strictEqual(fs.readFileSync(path.join(work, 'ROADMAP.md'), 'utf8'), roadmap);
+      assert.strictEqual(fs.readFileSync(path.join(work, phase, 'PLAN.md'), 'utf8'), plan);
+      const refreshedManifest = JSON.parse(fs.readFileSync(path.join(work, manifestName), 'utf8'));
+      assert.ok(refreshedManifest.generatedAt);
+      assert.ok(Object.keys(refreshedManifest.templates.root).length > 0);
+    } finally {
+      if (process.platform === 'win32' && fs.existsSync(manifestPath)) fs.chmodSync(manifestPath, 0o644);
+    }
+  });
+
   test('migration preflight preserves unowned legacy template bytes across retries', async () => {
     const legacy = path.join(tmpDir, '.planning');
     writeFile(path.join(legacy, 'config.json'), JSON.stringify({ initVersion: 'v1.1' }));

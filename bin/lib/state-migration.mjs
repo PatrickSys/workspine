@@ -55,9 +55,11 @@ export function prepareMigrationWrites({ root, legacyDir, workDir, targets }) {
       const isDirectory = !isTarget || directory;
       const stat = parentStat && inspectTarget(root, current, isDirectory);
       if (write && parentStat && (!stat || (isTarget && replace))) checkDirectory(parent, parentStat);
-      if (write && isTarget && stat && !isDirectory && !snapshots.has(current)) {
-        assertWritable(root, current, stat);
-        snapshots.set(current, { bytes: readFileSync(current), mode: stat.mode, changesMode });
+      if (write && isTarget && stat && !isDirectory) {
+        if (!replace) assertWritable(root, current, stat);
+        if (!snapshots.has(current)) {
+          snapshots.set(current, { bytes: readFileSync(current), mode: stat.mode, changesMode, replace });
+        }
       } else if (write && !stat && !snapshots.has(current)) {
         snapshots.set(current, { directory: isDirectory });
       }
@@ -87,8 +89,14 @@ export function prepareMigrationWrites({ root, legacyDir, workDir, targets }) {
       const stat = inspectTarget(root, path, snapshot.directory);
       if (snapshot.bytes) {
         const restoreBytes = !stat || !readFileSync(path).equals(snapshot.bytes);
-        if (restoreBytes) writeFileSync(path, snapshot.bytes);
-        if ((restoreBytes || snapshot.changesMode) && stat?.mode !== snapshot.mode) chmodSync(path, snapshot.mode);
+        if (restoreBytes) {
+          const restoreFile = snapshot.replace ? writeFileAtomic : writeFileSync;
+          restoreFile(path, snapshot.bytes);
+        }
+        if (restoreBytes || snapshot.changesMode || snapshot.replace) {
+          const currentMode = restoreBytes ? lstatSync(path).mode : stat.mode;
+          if (currentMode !== snapshot.mode) chmodSync(path, snapshot.mode);
+        }
       } else if (stat) {
         if (snapshot.directory) rmdirSync(path);
         else unlinkSync(path);
