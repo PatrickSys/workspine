@@ -1,7 +1,13 @@
 import { existsSync, readFileSync } from 'fs';
 import { isAbsolute, join, relative, resolve } from 'path';
 import { output } from './cli-utils.mjs';
-import { assertFreshCheckoutForWrite, buildControlMap, findStaleCheckoutRisk, resolveGitBranchDeclaration } from './control-map.mjs';
+import {
+  assertFreshCheckoutForWrite,
+  buildControlMap,
+  findContainingWorktree,
+  findStaleCheckoutRisk,
+  resolveGitBranchDeclaration,
+} from './control-map.mjs';
 import {
   collectNativePhaseArtifacts,
   evaluateLifecycleState,
@@ -477,9 +483,7 @@ function brownfieldBranchContinuity({ workspaceRoot, change, map, stateLabel }) 
   if (!map?.workspace_root || relative(workspaceRoot, resolve(map.workspace_root)) !== '') {
     return unverified('the control map does not identify the selected workspace');
   }
-  const selected = (map.worktrees || []).find((entry) => (
-    typeof entry.path === 'string' && relative(workspaceRoot, resolve(entry.path)) === ''
-  ));
+  const selected = findContainingWorktree(workspaceRoot, map.worktrees || []);
   if (!selected) return unverified('the selected workspace has no matching worktree record');
   const detached = selected.detached === true || selected.branch === 'HEAD';
   const branchFromRef = typeof selected.branch_ref === 'string' && selected.branch_ref.startsWith('refs/heads/')
