@@ -371,10 +371,11 @@ export function createCmdInit(ctx) {
         });
         preflightPlanningCliHelpersReadOnly(legacyCtx);
         validateMigrationDestinations({ ...legacyCtx, briefSource });
-        migrationWrites = createMigrationWriteJournal(initCtx.cwd, state.dir, writeFileAtomic);
+        migrationWrites = createMigrationWriteJournal(initCtx.cwd, writeFileAtomic);
+        migrationWrites.preflight();
         migration = migrateLegacyState(initCtx.cwd);
       } catch (error) {
-        console.error(`ERROR: Legacy state migration failed: ${error.message}`);
+        console.error(`ERROR: Legacy state migration failed: ${String(error?.message ?? error)}`);
         process.exitCode = 1;
         return;
       }
@@ -387,7 +388,6 @@ export function createCmdInit(ctx) {
       }
     }
 
-    let recoveryRoot = state.dir;
     try {
       if (migration) {
         initCtx = contextAtWorkspaceRoot(initCtx, initCtx.cwd);
@@ -409,31 +409,30 @@ export function createCmdInit(ctx) {
       await (migration ? migrationWrites.run(initialize) : initialize());
     } catch (error) {
       if (!migration) throw error;
-      console.error(`ERROR: Legacy state migration failed: ${error.message}`);
+      console.error(`ERROR: Legacy state migration failed: ${String(error?.message ?? error)}`);
       process.exitCode = 1;
       try {
         migration.rollback(migrationWrites.restore);
       } catch (rollbackError) {
-        console.error(`ERROR: Migration rollback failed: ${rollbackError.message}`);
+        console.error(`ERROR: Migration rollback failed: ${String(rollbackError?.message ?? rollbackError)}`);
         try {
           migrationWrites.retain(error, rollbackError);
         } catch (noteError) {
-          console.error(`ERROR: Could not write the migration recovery note: ${noteError.message}`);
+          console.error(`ERROR: Could not write the migration recovery note: ${String(noteError?.message ?? noteError)}`);
         }
         if (migrationWrites.recoveryDirectory) {
           console.error(`Migration recovery files are in ${migrationWrites.recoveryDirectory}`);
         }
         return;
       }
-      recoveryRoot = state.legacyDir;
       console.error('Restored .planning/. Resolve the error and retry migration.');
     }
 
     if (migration) {
       try {
-        migrationWrites.discard(recoveryRoot);
+        migrationWrites.discard();
       } catch (error) {
-        console.error(`WARNING: Could not remove migration recovery files: ${error.message}`);
+        console.error(`WARNING: Could not remove migration recovery files: ${String(error?.message ?? error)}`);
       }
     }
   };

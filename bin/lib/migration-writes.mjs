@@ -34,12 +34,12 @@ export function mkdirSync(path, options) {
 
 // Capture the original state of each destination when its writer runs. An
 // unchanged generated file never enters the journal, regardless of its mode.
-export function createMigrationWriteJournal(root, workDir, replaceFile) {
+export function createMigrationWriteJournal(root, replaceFile) {
   const entries = new Map();
   const backups = new Map();
-  const localDir = join(workDir, '.local');
-  let createdLocalDir = false;
+  const recoveryPrefix = join(root, '.workspine-recovery-');
   let recoveryDirectory;
+  let recoveryIgnored = false;
 
   const workspacePath = (path) => relative(root, path).split(sep).join('/');
   const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
@@ -68,15 +68,10 @@ export function createMigrationWriteJournal(root, workDir, replaceFile) {
   }
 
   function ensureRecoveryDirectory() {
-    missingDirectories(workDir);
-    if (!recoveryDirectory) {
-      if (!inspect(localDir, true)) {
-        fs.mkdirSync(localDir, { mode: 0o700 });
-        createdLocalDir = true;
-      }
-      recoveryDirectory = fs.mkdtempSync(join(localDir, 'migration-recovery-'));
-      // Rollback can restore a .gitignore that predates the .work/.local rule.
-      fs.writeFileSync(join(recoveryDirectory, '.gitignore'), '*\n', { flag: 'wx' });
+    recoveryDirectory ??= fs.mkdtempSync(recoveryPrefix);
+    if (!recoveryIgnored) {
+      activeJournal.exit(() => replaceFile(join(recoveryDirectory, '.gitignore'), '*\n'));
+      recoveryIgnored = true;
     }
     return recoveryDirectory;
   }
@@ -106,6 +101,7 @@ export function createMigrationWriteJournal(root, workDir, replaceFile) {
 
   const journal = {
     write(path, operation, atomic) {
+      path = resolve(path);
       missingDirectories(dirname(path));
       const previous = entries.get(path);
       const stat = inspect(path, false);
@@ -119,6 +115,7 @@ export function createMigrationWriteJournal(root, workDir, replaceFile) {
       return result;
     },
     mkdir(path, options) {
+      path = resolve(path);
       const missing = missingDirectories(path);
       if (!options?.recursive) {
         const result = fs.mkdirSync(path, options);
@@ -134,6 +131,14 @@ export function createMigrationWriteJournal(root, workDir, replaceFile) {
   };
 
   return {
+    preflight() {
+      // Check the parent before moving .planning; allocate backups only when needed.
+      try {
+        fs.rmdirSync(fs.mkdtempSync(recoveryPrefix));
+      } catch (error) {
+        throw new Error(`Could not prepare migration recovery storage in ${root}: ${String(error?.message ?? error)}. Nothing was moved.`, { cause: error });
+      }
+    },
     run: (initialize) => activeJournal.run(journal, initialize),
     get recoveryDirectory() { return recoveryDirectory; },
     retain(firstError, rollbackError) {
@@ -142,20 +147,15 @@ export function createMigrationWriteJournal(root, workDir, replaceFile) {
         original: workspacePath(path), backup, size, sha256, mode,
       }));
       replaceFile(join(directory, 'recovery.json'), `${JSON.stringify({
-        firstError: firstError.message,
-        rollbackError: rollbackError.message,
+        firstError: String(firstError?.message ?? firstError),
+        rollbackError: String(rollbackError?.message ?? rollbackError),
         files,
       }, null, 2)}\n`);
     },
-    discard(stateDir) {
-      if (!recoveryDirectory && !createdLocalDir) return;
-      const local = join(stateDir, '.local');
-      missingDirectories(local);
+    discard() {
       if (recoveryDirectory) {
-        // A successful reverse rename moved the recovery directory with the state.
-        fs.rmSync(join(stateDir, relative(workDir, recoveryDirectory)), { recursive: true, force: true });
+        fs.rmSync(recoveryDirectory, { recursive: true, force: true });
       }
-      if (createdLocalDir && fs.readdirSync(local).length === 0) fs.rmdirSync(local);
     },
     restore() {
       const errors = [];
@@ -188,7 +188,7 @@ export function createMigrationWriteJournal(root, workDir, replaceFile) {
         }
       }
       if (errors.length) {
-        throw new AggregateError(errors, errors.map((error) => error.message).join('\n'));
+        throw new AggregateError(errors, errors.map((error) => String(error?.message ?? error)).join('\n'));
       }
     },
   };

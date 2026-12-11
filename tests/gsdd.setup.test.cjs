@@ -10,6 +10,10 @@ const { cleanup, createTempProject, runCliAsMain, withEnv } = require('./gsdd.he
 const ROOT = path.join(__dirname, '..');
 const NPM = process.platform === 'win32' ? (process.env.ComSpec || 'cmd.exe') : 'npm';
 const NPM_PREFIX = process.platform === 'win32' ? ['/d', '/s', '/c', 'npm.cmd'] : [];
+const EMPTY_MANIFEST = JSON.stringify({
+  templates: { delegates: {}, research: {}, codebase: {}, brownfieldChange: {}, root: {} },
+  roles: {},
+});
 
 function writeFile(filePath, content) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
@@ -285,7 +289,67 @@ describe('gsdd setup facade', () => {
     assert.ok(fs.existsSync(path.join(work, 'migration-receipt.json')));
     assert.ok(fs.existsSync(path.join(work, 'generation-manifest.json')));
     assert.ok(!fs.existsSync(path.join(work, '.local')), 'success must remove the temporary recovery files');
+    assert.ok(!fs.readdirSync(tmpDir).some((name) => name.startsWith('.workspine-recovery-')));
     assert.match(fs.readFileSync(gitignore, 'utf8'), /^\.work\/\.local\/$/m);
+  });
+
+  for (const localKind of ['file', 'read-only directory']) {
+    test(`migration preserves legacy .local as a ${localKind}`, () => {
+      const legacy = path.join(tmpDir, '.planning');
+      const work = path.join(tmpDir, '.work');
+      const legacyLocal = path.join(legacy, '.local');
+      const workLocal = path.join(work, '.local');
+      const directory = localKind === 'read-only directory';
+      const bytes = Buffer.from([0, 1, 13, 10, 255]);
+      writeFile(path.join(legacy, 'config.json'), '{"initVersion":"v1.1"}');
+      writeFile(path.join(legacy, 'generation-manifest.json'), EMPTY_MANIFEST);
+      writeFile(directory ? path.join(legacyLocal, 'notes') : legacyLocal, bytes);
+      if (directory) fs.chmodSync(legacyLocal, 0o555);
+      const originalMode = fs.statSync(legacyLocal).mode;
+
+      try {
+        const migrated = runInstalled(path.join(ROOT, 'bin', 'gsdd.mjs'), tmpDir,
+          ['init', '--migrate', '--auto', '--tools', 'agents']);
+        assert.strictEqual(migrated.status, 0, migrated.stdout + migrated.stderr);
+        assert.ok(!fs.existsSync(legacy));
+        assert.deepStrictEqual(fs.readFileSync(directory ? path.join(workLocal, 'notes') : workLocal), bytes);
+        assert.strictEqual(fs.statSync(workLocal).mode, originalMode);
+        assert.ok(JSON.parse(fs.readFileSync(path.join(work, 'generation-manifest.json'), 'utf8')).generatedAt);
+        assert.ok(!fs.readdirSync(tmpDir).some((name) => name.startsWith('.workspine-recovery-')));
+      } finally {
+        if (directory) fs.chmodSync(fs.existsSync(legacyLocal) ? legacyLocal : workLocal, 0o755);
+      }
+    });
+  }
+
+  test('migration refuses to move legacy state when recovery storage is unavailable', () => {
+    const legacy = path.join(tmpDir, '.planning');
+    writeFile(path.join(legacy, 'config.json'), '{"initVersion":"v1.1"}');
+    writeFile(path.join(legacy, 'generation-manifest.json'), EMPTY_MANIFEST);
+    const before = snapshotTree(tmpDir);
+    const denyRecovery = `
+      import fs from 'node:fs';
+      import { syncBuiltinESMExports } from 'node:module';
+      import { resolve } from 'node:path';
+      const { mkdtempSync, renameSync } = fs;
+      fs.mkdtempSync = (prefix, ...args) => {
+        if (prefix === resolve('.workspine-recovery-')) throw new Error('Injected recovery storage denial');
+        return mkdtempSync(prefix, ...args);
+      };
+      fs.renameSync = (source, destination) => {
+        if (source === resolve('.planning')) throw new Error('Unexpected legacy rename');
+        return renameSync(source, destination);
+      };
+      syncBuiltinESMExports();
+    `;
+    const refused = runInstalled(path.join(ROOT, 'bin', 'gsdd.mjs'), tmpDir,
+      ['init', '--migrate', '--auto', '--tools', 'agents'], {
+        NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent(denyRecovery)}`,
+      });
+    assert.strictEqual(refused.status, 1, refused.stdout + refused.stderr);
+    assert.match(refused.stderr, /Could not prepare migration recovery storage.*Injected recovery storage denial/);
+    assert.doesNotMatch(refused.stderr, /Unexpected legacy rename/);
+    assert.deepStrictEqual(snapshotTree(tmpDir), before);
   });
 
   test('migration retains the original brief on disk when rollback cannot restore it', () => {
@@ -293,10 +357,7 @@ describe('gsdd setup facade', () => {
     const work = path.join(tmpDir, '.work');
     const original = Buffer.from([0, 1, 13, 10, 255]);
     const replacement = '# Replacement brief\n';
-    const manifest = JSON.stringify({
-      templates: { delegates: {}, research: {}, codebase: {}, brownfieldChange: {}, root: {} },
-      roles: {},
-    });
+    const manifest = EMPTY_MANIFEST;
     writeFile(path.join(legacy, 'config.json'), '{"initVersion":"v1.1"}');
     writeFile(path.join(legacy, 'generation-manifest.json'), manifest);
     writeFile(path.join(legacy, 'PROJECT_BRIEF.md'), original);
@@ -345,7 +406,8 @@ describe('gsdd setup facade', () => {
 
     const recovery = stderr.match(/^Migration recovery files are in (.+)$/m);
     assert.ok(recovery, stderr);
-    assert.strictEqual(path.dirname(recovery[1]), path.join(work, '.local'));
+    assert.strictEqual(path.dirname(recovery[1]), tmpDir);
+    assert.match(path.basename(recovery[1]), /^\.workspine-recovery-/);
     const note = JSON.parse(fs.readFileSync(path.join(recovery[1], 'recovery.json'), 'utf8'));
     assert.strictEqual(note.firstError, firstError);
     assert.strictEqual(note.rollbackError, restoreError);
@@ -353,6 +415,46 @@ describe('gsdd setup facade', () => {
     assert.ok(brief);
     assert.strictEqual(brief.size, original.length);
     assert.deepStrictEqual(fs.readFileSync(path.join(recovery[1], brief.backup)), original);
+  });
+
+  test('migration retries protecting recovery files and reports failures thrown as strings', () => {
+    const legacy = path.join(tmpDir, '.planning');
+    writeFile(path.join(legacy, 'config.json'), '{"initVersion":"v1.1"}');
+    writeFile(path.join(legacy, 'generation-manifest.json'), EMPTY_MANIFEST);
+    const failRecoverySetupAndRename = `
+      import fs from 'node:fs';
+      import { syncBuiltinESMExports } from 'node:module';
+      import { basename, dirname, resolve } from 'node:path';
+      const { renameSync } = fs;
+      let failedIgnore = false;
+      fs.renameSync = (source, destination) => {
+        if (!failedIgnore && basename(destination) === '.gitignore'
+          && basename(dirname(destination)).startsWith('.workspine-recovery-')) {
+          failedIgnore = true;
+          throw 'Injected recovery ignore failure';
+        }
+        if (destination === resolve('.planning')) throw 'Injected reverse rename failure';
+        return renameSync(source, destination);
+      };
+      syncBuiltinESMExports();
+    `;
+    const interrupted = runInstalled(path.join(ROOT, 'bin', 'gsdd.mjs'), tmpDir,
+      ['init', '--migrate', '--auto', '--tools', 'agents'], {
+        NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent(failRecoverySetupAndRename)}`,
+      });
+    const { stderr } = interrupted;
+    assert.strictEqual(interrupted.status, 1, interrupted.stdout + stderr);
+    assert.match(stderr, /Legacy state migration failed: Injected recovery ignore failure/);
+    assert.match(stderr, /Migration rollback failed: Injected reverse rename failure/);
+    const recovery = stderr.match(/^Migration recovery files are in (.+)$/m);
+    assert.ok(recovery, stderr);
+    assert.strictEqual(fs.readFileSync(path.join(recovery[1], '.gitignore'), 'utf8'), '*\n');
+    assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(recovery[1], 'recovery.json'), 'utf8')), {
+      firstError: 'Injected recovery ignore failure',
+      rollbackError: 'Injected reverse rename failure',
+      files: [],
+    });
+    assert.strictEqual(fs.readFileSync(path.join(tmpDir, '.work', 'generation-manifest.json'), 'utf8'), EMPTY_MANIFEST);
   });
 
   test('migration atomically replaces a read-only generation manifest', (t) => {
