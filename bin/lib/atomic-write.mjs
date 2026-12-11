@@ -8,6 +8,7 @@ import {
 } from 'fs';
 import { randomUUID } from 'crypto';
 import { basename, dirname, join } from 'path';
+import { withMigrationWrite } from './migration-writes.mjs';
 
 const DEFAULT_OPERATIONS = Object.freeze({
   openSync,
@@ -72,4 +73,8 @@ export function createAtomicFileWriter({
   };
 }
 
-export const writeFileAtomic = createAtomicFileWriter();
+const replaceFile = createAtomicFileWriter();
+
+export function writeFileAtomic(filePath, content) {
+  return withMigrationWrite(filePath, () => replaceFile(filePath, content), { atomic: true });
+}

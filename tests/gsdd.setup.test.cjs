@@ -246,12 +246,15 @@ describe('gsdd setup facade', () => {
       assert.strictEqual(refused.status, 1, output);
       assert.ok(fs.existsSync(legacy), output);
       assert.deepStrictEqual(snapshotTree(tmpDir), before, 'refusal must preserve every path and byte');
-      assert.match(output, /\.gitignore.*not writable/);
+      assert.match(output, /\.gitignore/);
+      assert.match(output, /Restored \.planning\//);
     } finally {
       fs.chmodSync(gitignore, mode);
     }
 
     // Fail the last write, after templates, skills and continuity files have been generated.
+    writeFile(path.join(legacy, 'graph', 'events.jsonl'), '\n');
+    const beforeInterruption = snapshotTree(tmpDir);
     const denyManifest = `
       import fs from 'node:fs';
       import { syncBuiltinESMExports } from 'node:module';
@@ -272,7 +275,7 @@ describe('gsdd setup facade', () => {
     assert.strictEqual(interrupted.status, 1, interruption);
     assert.match(interruption, /Injected EPERM writing the generation manifest/);
     assert.match(interruption, /Restored \.planning\//);
-    assert.deepStrictEqual(snapshotTree(tmpDir), before, 'failed post-rename writes must roll back');
+    assert.deepStrictEqual(snapshotTree(tmpDir), beforeInterruption, 'failed post-rename writes must roll back');
 
     const migrated = runInstalled(entry, tmpDir, args);
     assert.strictEqual(migrated.status, 0, migrated.stdout + migrated.stderr);
@@ -332,6 +335,41 @@ describe('gsdd setup facade', () => {
       assert.ok(Object.keys(refreshedManifest.templates.root).length > 0);
     } finally {
       if (process.platform === 'win32' && fs.existsSync(manifestPath)) fs.chmodSync(manifestPath, 0o644);
+    }
+  });
+
+  test('migration leaves an identical read-only AGENTS.md untouched', async () => {
+    const { renderAgentsFileContent } = await import('../bin/lib/rendering.mjs');
+    const legacy = path.join(tmpDir, '.planning');
+    const work = path.join(tmpDir, '.work');
+    const phase = path.join('phases', '01-pilot');
+    const agentsPath = path.join(tmpDir, 'AGENTS.md');
+    const agents = renderAgentsFileContent({ stateDirName: '.work' });
+    const roadmap = '# Legacy roadmap\n';
+    const plan = '# Pilot plan\n';
+    writeFile(path.join(legacy, 'config.json'), '{"initVersion":"v1.1"}');
+    writeFile(path.join(legacy, 'ROADMAP.md'), roadmap);
+    writeFile(path.join(legacy, phase, 'PLAN.md'), plan);
+    writeFile(path.join(tmpDir, '.gitignore'), 'node_modules/\n');
+    writeFile(agentsPath, agents);
+    for (const directory of [tmpDir, legacy, path.join(legacy, 'phases'), path.join(legacy, phase)]) {
+      fs.chmodSync(directory, 0o755);
+    }
+    const originalMode = fs.statSync(agentsPath).mode;
+    fs.chmodSync(agentsPath, 0o444);
+    const readOnlyMode = fs.statSync(agentsPath).mode;
+
+    try {
+      const migrated = runInstalled(path.join(ROOT, 'bin', 'gsdd.mjs'), tmpDir, ['init', '--migrate', '--auto', '--tools', 'agents']);
+      assert.strictEqual(migrated.status, 0, migrated.stdout + migrated.stderr);
+      assert.ok(!fs.existsSync(legacy));
+      assert.strictEqual(fs.readFileSync(path.join(work, 'ROADMAP.md'), 'utf8'), roadmap);
+      assert.strictEqual(fs.readFileSync(path.join(work, phase, 'PLAN.md'), 'utf8'), plan);
+      assert.strictEqual(fs.readFileSync(agentsPath, 'utf8'), agents);
+      assert.strictEqual(fs.statSync(agentsPath).mode, readOnlyMode);
+      assert.ok(fs.existsSync(path.join(work, 'generation-manifest.json')));
+    } finally {
+      fs.chmodSync(agentsPath, originalMode);
     }
   });
 

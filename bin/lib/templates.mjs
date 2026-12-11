@@ -1,7 +1,8 @@
 // templates.mjs - Project template and role installation/refresh helpers
 
 import { createHash } from 'crypto';
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, unlinkSync } from 'fs';
+import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync } from 'fs';
+import { mkdirSync, unlinkSync } from './migration-writes.mjs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'path';
 import { fileHash, readManifest } from './manifest.mjs';
 import { writeFileAtomic } from './atomic-write.mjs';
@@ -336,7 +337,7 @@ export function installProjectTemplates({ planningDir, distilledDir, agentsDir, 
   }
 }
 
-export function planProjectTemplateInstall({ planningDir, distilledDir, agentsDir }) {
+function planProjectTemplateInstall({ planningDir, distilledDir, agentsDir }) {
   validateTemplateSources({ distilledDir, agentsDir });
   const localTemplatesDir = join(planningDir, 'templates');
   const globalTemplatesDir = join(distilledDir, 'templates');

@@ -1,4 +1,5 @@
-import { existsSync, readFileSync, writeFileSync } from 'fs';
+import { existsSync, readFileSync } from 'fs';
+import { writeFileSync } from '../lib/migration-writes.mjs';
 import { join } from 'path';
 
 const SOURCE_FILE = 'bin/adapters/agents.mjs';

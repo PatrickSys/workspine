@@ -1,5 +1,7 @@
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, readdirSync, statSync, unlinkSync, writeFileSync, cpSync } from 'fs';
+import { existsSync, lstatSync, readFileSync, realpathSync, readdirSync, statSync } from 'fs';
 import { dirname, join, isAbsolute, relative, resolve, sep } from 'path';
+import { writeFileAtomic } from './atomic-write.mjs';
+import { chmodSync, cpSync, createMigrationWriteJournal, mkdirSync, unlinkSync, writeFileSync } from './migration-writes.mjs';
 import {
   buildPlanningCliHelperEntries,
   getDelegateContent,
@@ -23,7 +25,7 @@ import {
 import { parseFlagValue, parseToolsFlag, parseAutoFlag } from './cli-utils.mjs';
 import { buildDefaultConfig, COST_PROFILES, RIGOR_PROFILES, resolveRigor } from './config.mjs';
 import { isSameFile } from './file-ops.mjs';
-import { applyTemplateRefresh, explicitTemplateOwnership, installProjectTemplates, planProjectTemplateInstall, planTemplateRefresh, validateTemplateOwnership, validateTemplateSources } from './templates.mjs';
+import { applyTemplateRefresh, explicitTemplateOwnership, installProjectTemplates, planTemplateRefresh, validateTemplateOwnership, validateTemplateSources } from './templates.mjs';
 import {
   detectPlatforms,
   validateCommandShape,
@@ -35,10 +37,10 @@ import {
 } from './init-runtime.mjs';
 import { createInitPromptApi } from './init-prompts.mjs';
 import { createAdapterRegistry } from '../adapters/index.mjs';
-import { migrateLegacyState, prepareMigrationWrites } from './state-migration.mjs';
+import { migrateLegacyState } from './state-migration.mjs';
 import { resolveStateDir, stateAuthorityGate, MIGRATION_COMMAND } from './state-dir.mjs';
 import { resolveWorkspaceContext } from './workspace-root.mjs';
-import { ensureWorkStructure, getWorkPaths, readGraphEvents, WORK_STRUCTURE_DIRECTORIES, WORK_STRUCTURE_FILES } from './work-context.mjs';
+import { ensureWorkStructure, getWorkPaths, WORK_STRUCTURE_DIRECTORIES, WORK_STRUCTURE_FILES } from './work-context.mjs';
 import { workflowId } from './workflows.mjs';
 import {
   collectGlobalInstallSpecs,
@@ -133,11 +135,13 @@ function preflightInitState(ctx, { isAuto, preselectedConfig = null }) {
     : null;
   const selectedConfig = readSelectedConfig({ planningDir, isAuto, preselectedConfig });
   preflightCommitDocsOwnership(ctx.cwd, stateDirName, selectedConfig);
-  return { templatePlan, selectedConfig };
+  return templatePlan;
 }
 
-function preflightMigrationWrites(ctx, { workDir, briefSource, templatePlan, selectedConfig, adapterPlan }) {
-  const { cwd, planningDir, packageName, packageVersion, stateDirName } = ctx;
+function validateMigrationDestinations({ cwd, planningDir, briefSource }) {
+  const directories = new Set(['phases', 'research', 'templates', 'templates/roles', 'bin', ...WORK_STRUCTURE_DIRECTORIES]);
+  const files = ['config.json', 'generation-manifest.json', 'migration-receipt.json', ...WORK_STRUCTURE_FILES];
+  if (briefSource) files.push('PROJECT_BRIEF.md');
   // The brief is copied after the rename, so a source inside the moved tree would be gone by then.
   if (briefSource && pathIsStrictlyInside(realpathSync(planningDir), realpathSync(briefSource))) {
     const displayBrief = relative(cwd, briefSource).split(sep).join('/');
@@ -145,51 +149,27 @@ function preflightMigrationWrites(ctx, { workDir, briefSource, templatePlan, sel
     throw new Error(`Refusing migration: --brief ${displayBrief} is inside ${displayPlanning}/, which the migration moves. Move the brief outside ${displayPlanning}/ and retry; nothing was moved.`);
   }
 
-  const rootGoal = getWorkPaths(cwd).rootGoal;
-  const gitignore = join(cwd, '.gitignore');
-  const ignored = readGitignore(gitignore).split(/\r?\n/);
-  const runtimeEntries = buildPlanningCliHelperEntries({ packageName, packageVersion, stateDirName });
-  const runtimeContext = managedRuntimeContext(planningDir);
-  const obsoleteHelpers = planObsoleteRuntimeHelperCleanup(planningDir, runtimeEntries, runtimeContext);
   const targets = [
-    ...new Set(['phases', 'templates', 'templates/roles', 'bin', ...WORK_STRUCTURE_DIRECTORIES]),
-  ].map((path) => ({ path: join(planningDir, path), directory: true }));
-  targets.push(
-    { path: join(planningDir, 'config.json'), write: false },
-    { path: join(planningDir, 'generation-manifest.json'), replace: true },
-    { path: join(planningDir, 'migration-receipt.json'), replace: true },
-    { path: rootGoal, write: !existsSync(rootGoal) },
-    { path: gitignore, write: gitignoreEntries(stateDirName, selectedConfig).some((entry) => !ignored.includes(entry)) },
-  );
-  for (const file of WORK_STRUCTURE_FILES) {
-    targets.push({
-      path: join(planningDir, file),
-      writeWhenPresent: () => file === 'graph/events.jsonl' && readGraphEvents(planningDir).events.length === 0,
-    });
-  }
-  if (briefSource) {
-    const path = join(planningDir, 'PROJECT_BRIEF.md');
-    targets.push({ path, write: !existsSync(path) || !isSameFile(briefSource, path) });
-  }
-  const templateInstall = planProjectTemplateInstall(ctx);
-  for (const target of [...templateInstall.templates, ...templateInstall.roles]) {
-    targets.push({ ...target, replace: !target.directory });
-  }
-  for (const change of templatePlan?.changes ?? []) {
-    targets.push({ path: change.absolutePath, replace: true });
-  }
-  for (const { recovery } of [...(templatePlan?.changes ?? []), ...adapterPlan.changes]) {
-    if (!recovery) continue;
-    for (const path of [recovery.bytes, recovery.receipt]) {
-      if (!existsSync(path)) targets.push({ path, replace: true });
+    ...Array.from(directories, (path) => ({ path: join(planningDir, path), directory: true })),
+    ...files.map((path) => ({ path: join(planningDir, path), directory: false })),
+    { path: getWorkPaths(cwd).rootGoal, directory: false },
+  ];
+  for (const target of targets) {
+    const parts = relative(cwd, target.path).split(sep);
+    let currentPath = cwd;
+    for (const [index, part] of parts.entries()) {
+      currentPath = join(currentPath, part);
+      const stat = lstatSync(currentPath, { throwIfNoEntry: false });
+      if (!stat) break;
+
+      const directory = index < parts.length - 1 || target.directory;
+      if (directory ? stat.isDirectory() : stat.isFile()) continue;
+
+      const displayPath = parts.slice(0, index + 1).join('/');
+      const required = directory ? 'a directory' : 'a regular file';
+      throw new Error(`Refusing migration: ${displayPath} must be ${required}. Move it aside and retry; nothing was moved.`);
     }
   }
-  targets.push(...adapterPlan.targets.map(({ relativePath }) => ({ path: join(cwd, relativePath) })));
-  targets.push(...runtimeEntries.map(({ relativePath }) => ({
-    path: join(planningDir, relativePath), changesMode: !relativePath.endsWith('.cmd'),
-  })));
-  targets.push(...obsoleteHelpers.map(({ absolutePath }) => ({ path: absolutePath, replace: true })));
-  return prepareMigrationWrites({ root: cwd, legacyDir: planningDir, workDir, targets });
 }
 
 /**
@@ -349,7 +329,7 @@ export function createCmdInit(ctx) {
     let state = resolveStateDir(initCtx.cwd);
     const promptApi = ctx.initPromptApi || createInitPromptApi();
     let interactiveSession;
-    let rollbackMigration;
+    let migrationWrites;
     let migration;
 
     if (state.status === 'legacy_migratable') {
@@ -373,7 +353,7 @@ export function createCmdInit(ctx) {
         // .work so generated content and tracking policy use the destination.
         // Init revalidates after the rename before applying the refresh plan.
         const legacyCtx = { ...initCtx, planningDir: state.legacyDir };
-        const { templatePlan, selectedConfig } = preflightInitState(
+        preflightInitState(
           legacyCtx,
           { isAuto, preselectedConfig: interactiveSession.config },
         );
@@ -382,7 +362,7 @@ export function createCmdInit(ctx) {
           initCtx.workflows,
           interactiveSession.adapterTargets,
         );
-        const adapterPlan = planAdapterGeneration({
+        planAdapterGeneration({
           cwd: initCtx.cwd,
           planningDir: state.legacyDir,
           targets: migrationAdapterTargets,
@@ -390,9 +370,8 @@ export function createCmdInit(ctx) {
           stateDirName: initCtx.stateDirName,
         });
         preflightPlanningCliHelpersReadOnly(legacyCtx);
-        rollbackMigration = preflightMigrationWrites(legacyCtx, {
-          workDir: state.dir, briefSource, templatePlan, selectedConfig, adapterPlan,
-        });
+        validateMigrationDestinations({ ...legacyCtx, briefSource });
+        migrationWrites = createMigrationWriteJournal(initCtx.cwd, writeFileAtomic);
         migration = migrateLegacyState(initCtx.cwd);
       } catch (error) {
         console.error(`ERROR: Legacy state migration failed: ${error.message}`);
@@ -423,7 +402,8 @@ export function createCmdInit(ctx) {
         parsedTools,
         isAuto,
       });
-      const completed = await initializeWorkspace(initCtx, { interactiveSession, isAuto, promptApi, briefSource });
+      const initialize = () => initializeWorkspace(initCtx, { interactiveSession, isAuto, promptApi, briefSource });
+      const completed = await (migration ? migrationWrites.run(initialize) : initialize());
       if (completed || !migration) return;
     } catch (error) {
       if (!migration) throw error;
@@ -432,7 +412,7 @@ export function createCmdInit(ctx) {
 
     process.exitCode = 1;
     try {
-      rollbackMigration(migration);
+      migration.rollback(migrationWrites.restore);
       console.error('Restored .planning/. Resolve the error and retry migration.');
     } catch (error) {
       console.error(`ERROR: Migration rollback failed: ${error.message}`);
@@ -447,10 +427,10 @@ export function createCmdInit(ctx) {
     // policy before mkdir/config/generated-surface writes can change anything.
     let templatePlan;
     try {
-      ({ templatePlan } = preflightInitState(initCtx, {
+      templatePlan = preflightInitState(initCtx, {
         isAuto,
         preselectedConfig: interactiveSession.config,
-      }));
+      });
     } catch (error) {
       console.error(`ERROR: ${error.message}`);
       process.exitCode = 1;
@@ -501,9 +481,10 @@ export function createCmdInit(ctx) {
     // config so tracking behavior and the final summary describe the bytes that
     // were actually selected/written, including compatibility-medium partials.
     const selectedConfig = readSelectedConfig({ planningDir, isAuto, preselectedConfig: null });
-    for (const entry of gitignoreEntries(stateDirName, selectedConfig)) {
-      ensureGitignoreEntry(initCtx.cwd, entry, `  - ensured ${entry} is gitignored`);
+    if (!selectedConfig.commitDocs) {
+      ensureGitignoreEntry(initCtx.cwd, `${stateDirName}/`, `  - ensured ${stateDirName}/ is gitignored`);
     }
+    ensureGitignoreEntry(initCtx.cwd, `${stateDirName}/.local/`, `  - ensured ${stateDirName}/.local/ is gitignored`);
 
     if (briefSource) {
       const destination = join(planningDir, 'PROJECT_BRIEF.md');
@@ -1255,15 +1236,6 @@ function preflightCommitDocsOwnership(cwd, stateDirName, config) {
   }
 }
 
-function gitignoreEntries(stateDirName, { commitDocs }) {
-  const local = `${stateDirName}/.local/`;
-  return commitDocs ? [local] : [`${stateDirName}/`, local];
-}
-
-function readGitignore(path) {
-  return existsSync(path) ? readFileSync(path, 'utf-8') : '';
-}
-
 function assertSafeGitignoreTarget(cwd) {
   const workspaceRoot = resolve(cwd);
   const gitignorePath = resolve(workspaceRoot, '.gitignore');
@@ -1295,7 +1267,8 @@ function ensureGitignoreEntry(cwd, entry, message) {
   // intentionally not trusted across the mutation boundary.
   assertSafeGitignoreTarget(cwd);
   const gitignorePath = join(cwd, '.gitignore');
-  const current = readGitignore(gitignorePath);
+  const hasGitignore = existsSync(gitignorePath);
+  const current = hasGitignore ? readFileSync(gitignorePath, 'utf-8') : '';
   if (!current.split(/\r?\n/).includes(entry)) {
     const next = current.trimEnd() ? `${current.trimEnd()}\n${entry}\n` : `${entry}\n`;
     writeFileSync(gitignorePath, next);

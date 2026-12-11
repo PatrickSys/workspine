@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, writeFileSync } from 'fs';
+import { existsSync } from 'fs';
+import { mkdirSync, writeFileSync } from '../lib/migration-writes.mjs';
 import { join } from 'path';
 import {
   PLAN_CHECK_DIMENSIONS,
