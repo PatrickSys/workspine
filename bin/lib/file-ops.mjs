@@ -56,7 +56,7 @@ function ensureParentPathInsideWorkspace(workspaceRoot, candidate, label) {
 }
 
 // Same identity test Node's cpSync uses to refuse a self-copy; a zero ino or dev means unknown.
-function isSameFile(left, right) {
+export function isSameFile(left, right) {
   const a = statSync(left, { bigint: true });
   const b = statSync(right, { bigint: true });
   return a.ino !== 0n && a.dev !== 0n && a.dev === b.dev && a.ino === b.ino;

@@ -22,6 +22,7 @@ import {
 } from './manifest.mjs';
 import { parseFlagValue, parseToolsFlag, parseAutoFlag } from './cli-utils.mjs';
 import { buildDefaultConfig, COST_PROFILES, RIGOR_PROFILES, resolveRigor } from './config.mjs';
+import { isSameFile } from './file-ops.mjs';
 import { applyTemplateRefresh, explicitTemplateOwnership, installProjectTemplates, planTemplateRefresh, validateTemplateOwnership, validateTemplateSources } from './templates.mjs';
 import {
   detectPlatforms,
@@ -462,8 +463,14 @@ export function createCmdInit(ctx) {
     ensureGitignoreEntry(initCtx.cwd, `${stateDirName}/.local/`, `  - ensured ${stateDirName}/.local/ is gitignored`);
 
     if (briefSource) {
-      cpSync(briefSource, join(planningDir, 'PROJECT_BRIEF.md'));
-      console.log(`  - copied project brief to ${stateDirName}/PROJECT_BRIEF.md`);
+      const destination = join(planningDir, 'PROJECT_BRIEF.md');
+      // Migration's same-parent rename preserves the brief's device and inode.
+      if (existsSync(destination) && isSameFile(briefSource, destination)) {
+        console.log(`  - project brief is already ${stateDirName}/PROJECT_BRIEF.md (same file; not copied)`);
+      } else {
+        cpSync(briefSource, destination);
+        console.log(`  - copied project brief to ${stateDirName}/PROJECT_BRIEF.md`);
+      }
     }
 
     generateOpenStandardSkills(initCtx.cwd, initCtx.workflows, { stateDirName });
