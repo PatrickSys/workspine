@@ -49,6 +49,20 @@ function snapshotTree(rootDir) {
   return files.sort(([left], [right]) => left.localeCompare(right));
 }
 
+async function assertRecoveryListingRefusal(root, args) {
+  const result = await runCliAsMain(root, args);
+  assert.strictEqual(result.exitCode, 1, result.output);
+  assert.match(result.stderr, /recovery folders could not be checked/i);
+  assert.ok(result.stderr.includes(root), result.stderr);
+}
+
+async function assertRecoveryListingWarning(root) {
+  const result = await runCliAsMain(root, ['health', '--json']);
+  const warning = JSON.parse(result.stdout).warnings.find(({ id }) => id === 'W13');
+  assert.match(warning?.message ?? '', /workspace root could not be listed/i);
+  assert.ok(warning.message.includes(root), warning.message);
+}
+
 function writeAlignedTruthFixtures() {
   writeFile('distilled/DESIGN.md', `## 20. Workspace Health Diagnostics
 
@@ -211,7 +225,22 @@ describe('Health — pre-init guard', () => {
     assert.doesNotMatch(warning.message, /undefined/);
   });
 
-  test('health continues past an inaccessible recovery directory listing and propagates unexpected errors', async (t) => {
+  test('health lists backup files when a recovery note contains empty paths', async () => {
+    const directory = '.workspine-recovery-empty-paths';
+    const backup = `${directory}/files/.work/config.json`;
+    writeFile(`${directory}/recovery.json`, JSON.stringify({
+      firstError: 'err', files: [{ original: '', backup: '' }],
+    }));
+    writeFile(backup, 'legacy config');
+
+    const result = await runCliAsMain(tmpDir, ['health', '--json']);
+    assert.strictEqual(result.exitCode, 1, result.output);
+    const warning = JSON.parse(result.stdout).warnings.find(({ id }) => id === 'W13');
+    assert.match(warning.message, /recovery\.json unavailable/);
+    assert.ok(warning.message.includes(backup));
+  });
+
+  test('health treats a missing workspace listing as empty and propagates unexpected errors', async (t) => {
     const readdirSync = fs.readdirSync;
     let listingError;
     t.mock.method(fs, 'readdirSync', (directory, ...args) => {
@@ -224,17 +253,64 @@ describe('Health — pre-init guard', () => {
     });
     syncBuiltinESMExports();
 
-    for (const code of ['EACCES', 'EPERM', 'ENOENT']) {
-      listingError = Object.assign(new Error('Cannot list workspace root'), { code });
-      const result = await runCliAsMain(tmpDir, ['health', '--json']);
-      assert.strictEqual(result.exitCode, 1, result.output);
-      const report = JSON.parse(result.stdout);
-      assert.strictEqual(report.errors[0].message, '.work/config.json missing');
-      assert.deepStrictEqual(report.warnings, []);
-    }
+    listingError = Object.assign(new Error('Cannot list workspace root'), { code: 'ENOENT' });
+    const result = await runCliAsMain(tmpDir, ['health', '--json']);
+    assert.strictEqual(result.exitCode, 1, result.output);
+    const report = JSON.parse(result.stdout);
+    assert.strictEqual(report.errors[0].message, '.work/config.json missing');
+    assert.deepStrictEqual(report.warnings, []);
 
     listingError = Object.assign(new Error('Unexpected directory listing error'), { code: 'EIO' });
     await assert.rejects(runCliAsMain(tmpDir, ['health', '--json']), { code: 'EIO' });
+  });
+
+  for (const code of ['EACCES', 'EPERM']) {
+    test(`setup, init and update refuse an unknown recovery inventory (${code})`, async (t) => {
+      await initWorkspace();
+      const legacy = path.join(tmpDir, 'legacy');
+      writeFile('legacy/.planning/config.json', JSON.stringify({ initVersion: 'v1.1' }));
+      writeFile('legacy/.workspine-recovery-kept/files/config.json', 'retained backup');
+      const before = snapshotTree(tmpDir);
+
+      const readdirSync = fs.readdirSync;
+      const listingError = Object.assign(new Error('Cannot list workspace root'), { code });
+      const mock = t.mock.method(fs, 'readdirSync', (directory, ...args) => {
+        if (directory === tmpDir || directory === legacy) throw listingError;
+        return readdirSync(directory, ...args);
+      });
+      syncBuiltinESMExports();
+      try {
+        await assertRecoveryListingRefusal(legacy, ['setup', '--migrate', '--yes', '--workspace-root', legacy]);
+        await assertRecoveryListingRefusal(legacy, ['init', '--migrate', '--auto', '--tools', 'agents']);
+        await assertRecoveryListingRefusal(tmpDir, ['update']);
+        await assertRecoveryListingWarning(tmpDir);
+      } finally {
+        mock.mock.restore();
+        syncBuiltinESMExports();
+      }
+      assert.deepStrictEqual(snapshotTree(tmpDir), before);
+    });
+  }
+
+  test('a traversable but list-denied Linux workspace refuses migration and warns in health', {
+    skip: process.platform !== 'linux' || process.getuid?.() === 0,
+  }, async () => {
+    writeFile('.planning/config.json', JSON.stringify({ initVersion: 'v1.1' }));
+    writeFile('.workspine-recovery-kept/files/config.json', 'retained backup');
+    const before = snapshotTree(tmpDir);
+    const mode = fs.statSync(tmpDir).mode;
+
+    fs.chmodSync(tmpDir, 0o311);
+    try {
+      assert.throws(() => fs.readdirSync(tmpDir), { code: 'EACCES' });
+      assert.ok(fs.existsSync(path.join(tmpDir, '.planning', 'config.json')));
+      await assertRecoveryListingRefusal(tmpDir, ['setup', '--migrate', '--yes', '--workspace-root', tmpDir]);
+      await assertRecoveryListingRefusal(tmpDir, ['init', '--migrate', '--auto', '--tools', 'agents']);
+      await assertRecoveryListingWarning(tmpDir);
+    } finally {
+      fs.chmodSync(tmpDir, mode);
+    }
+    assert.deepStrictEqual(snapshotTree(tmpDir), before);
   });
 
   test('health reports retained recovery files when split-root state is refused', async () => {
