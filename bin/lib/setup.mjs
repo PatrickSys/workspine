@@ -8,7 +8,7 @@ import { parseFlagValue } from './cli-utils.mjs';
 import { GLOBAL_AGENT_OPTIONS, validateCommandShape } from './init-runtime.mjs';
 import { resolveStateDir, stateAuthorityGate } from './state-dir.mjs';
 import {
-  canResumeMigration, clearStaleMigrationRecord, HISTORICAL_RECEIPT_WARNING, inspectLegacyRecoveryProbes, inspectMigrationRecovery, LEGACY_LAUNCHER_REPAIR, LEGACY_LAUNCHER_WARNING,
+  clearStaleMigrationRecord, decideMigrationRecovery, HISTORICAL_RECEIPT_WARNING, inspectMigrationRecovery, LEGACY_LAUNCHER_REPAIR, LEGACY_LAUNCHER_WARNING,
   MIGRATION_RECOVERY_REFUSAL,
 } from './state-migration.mjs';
 import { listMigrationRecoveryDirectories, migrationRecoveryListingError, reportMigrationOriginals } from './migration-writes.mjs';
@@ -170,16 +170,12 @@ export function createCmdSetup(ctx) {
     if (recovery.historicalRepair) {
       return fail(`${HISTORICAL_RECEIPT_WARNING} ${LEGACY_LAUNCHER_REPAIR}`);
     }
-    const resume = migrate && canResumeMigration(state, recovery, recoveryDirectories);
-    if (recovery.pending && !(migrate && recovery.retryMarker) && !resume) return fail(MIGRATION_RECOVERY_REFUSAL);
-    const retained = migrate ? inspectLegacyRecoveryProbes(state, recoveryDirectories).retained : recoveryDirectories;
-    if (retained.length > 0 && !resume) {
-      if (state.status !== 'current' || !['complete', 'historical'].includes(recovery.receipt)) {
-        return fail(MIGRATION_RECOVERY_REFUSAL);
-      }
-      console.error(`WARNING: Retained migration recovery directories: ${retained.join(', ')}. Run \`npx -y workspine health\` for details.`);
+    const { action } = decideMigrationRecovery(state, recovery, recoveryDirectories);
+    if (action === 'refuse' || (!migrate && action !== 'proceed')) return fail(MIGRATION_RECOVERY_REFUSAL);
+    if (action === 'proceed' && recoveryDirectories.length > 0) {
+      console.error(`WARNING: Retained migration recovery directories: ${recoveryDirectories.join(', ')}. Run \`npx -y workspine health\` for details.`);
     }
-    if (state.status === 'current' && !resume) {
+    if (state.status === 'current' && action !== 'resume') {
       if (recovery.legacyLauncher) {
         return fail(`${LEGACY_LAUNCHER_WARNING} ${LEGACY_LAUNCHER_REPAIR}`);
       }

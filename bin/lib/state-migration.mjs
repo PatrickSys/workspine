@@ -271,32 +271,25 @@ function pendingOwnerStopped(state, marker) {
   return true;
 }
 
-export function inspectLegacyRecoveryProbes(state, directories) {
+function findStoppedLegacyProbes(state, directories) {
   const probes = [];
-  if (state.status === 'legacy_migratable' && process.platform === 'linux') {
-    for (const name of directories ?? []) {
+  // Older releases probed recovery storage at the workspace root before
+  // acquiring a claim. Only a stopped publisher's empty probe can be removed.
+  try {
+    for (const name of directories) {
       if (!OLD_PROBE_DIRECTORY.test(name)) continue;
       const path = join(state.root, name);
       const stat = lstatSync(path, { throwIfNoEntry: false });
       if (stat?.isDirectory() && stat.uid === process.geteuid()
-        && (stat.mode & 0o777) === 0o700) {
-        try {
-          if (readdirSync(path).length === 0) probes.push({ name, path, stat });
-        } catch (error) {
-          if (error?.code !== 'ENOENT') throw error;
-        }
+        && (stat.mode & 0o777) === 0o700 && readdirSync(path).length === 0) {
+        probes.push({ name, path, stat });
       }
     }
+    return probes.length > 0 && pendingOwnerStopped(state, probes[0]) ? probes : [];
+  } catch {
+    // Unreadable probe or process evidence cannot establish a stopped publisher.
+    return [];
   }
-  // Older releases probed recovery storage at the workspace root before
-  // acquiring a claim. Only a stopped publisher's empty probe can be removed.
-  if (!probes.length) return { retained: directories, stale: [], active: false };
-  if (!pendingOwnerStopped(state, probes[0])) return { retained: directories, stale: [], active: true };
-  return {
-    retained: directories.filter((name) => !probes.some((probe) => probe.name === name)),
-    stale: probes,
-    active: false,
-  };
 }
 
 function legacyMigrationTargetsWorkspace(root, processDir, args) {
@@ -546,16 +539,35 @@ function matchesLegacyTree(state, receipt, digest = digestLegacyTree(state.legac
   return isPendingReceipt(receipt) && isDeepStrictEqual(receipt, pendingReceipt(state, digest, receipt.migrated_at));
 }
 
-export function canResumeMigration(state, recovery, directories) {
-  if (!recovery.resumeMarker || directories === null) return false;
+function canResumeMigration(state, recovery, directories) {
+  if (!recovery.resumeMarker) return false;
   const storage = migrationRecoveryDirectory(state.root, recovery.resumeMarker.data);
   return directories.every((directory) => directory === basename(storage))
     && !lstatSync(join(storage, 'recovery.json'), { throwIfNoEntry: false });
 }
 
+export function decideMigrationRecovery(state, recovery, directories, {
+  platform = process.platform,
+  findStoppedLegacyProbes: readStoppedProbes = findStoppedLegacyProbes,
+} = {}) {
+  if (directories === null) return { action: 'refuse', staleProbes: [] };
+  if (canResumeMigration(state, recovery, directories)) return { action: 'resume', staleProbes: [] };
+
+  const staleProbes = state.status === 'legacy_migratable' && platform === 'linux'
+    ? readStoppedProbes(state, directories) : [];
+  const hasRetained = directories.some((name) => !staleProbes.some((probe) => probe.name === name));
+  const completed = state.status === 'current' && ['complete', 'historical'].includes(recovery.receipt);
+  if ((recovery.pending && !recovery.retryMarker) || (hasRetained && !completed)) {
+    return { action: 'refuse', staleProbes: [] };
+  }
+  return { action: recovery.retryMarker || staleProbes.length ? 'retry' : 'proceed', staleProbes };
+}
+
 export function restoreInterruptedMigration(state, recovery) {
   const directories = listMigrationRecoveryDirectories(state.root);
-  if (!canResumeMigration(state, recovery, directories)) throw new Error(MIGRATION_RECOVERY_REFUSAL);
+  if (decideMigrationRecovery(state, recovery, directories).action !== 'resume') {
+    throw new Error(MIGRATION_RECOVERY_REFUSAL);
+  }
   const path = join(state.root, PENDING_RECORD_NAME);
   const marker = recovery.resumeMarker;
   const originalRoot = lstatSync(state.dir);
@@ -613,13 +625,13 @@ export function migrateLegacyState(root, {
   const receipt = retryMarker?.data ?? pendingReceipt(state, digestLegacyTree(state.legacyDir), now.toISOString());
   const receiptPath = join(state.dir, RECEIPT_NAME);
   const pendingPath = join(state.root, PENDING_RECORD_NAME);
-  const probes = inspectLegacyRecoveryProbes(state, listMigrationRecoveryDirectories(state.root));
-  if (probes.active) throw new Error(MIGRATION_RECOVERY_REFUSAL);
+  const { action, staleProbes } = decideMigrationRecovery(state, { retryMarker }, listMigrationRecoveryDirectories(state.root));
+  if (action === 'refuse') throw new Error(MIGRATION_RECOVERY_REFUSAL);
   // Keep the exclusive record outside both roots through the move and rollback.
   let marker = retryMarker ? claimRetryMarker(state, pendingPath, retryMarker) : publishPendingRecord(pendingPath, receipt);
   if (retryMarker) {
     const directories = listMigrationRecoveryDirectories(state.root);
-    if (!directories || directories.some((name) => !probes.stale.some((probe) => probe.name === name))
+    if (!directories || directories.some((name) => !staleProbes.some((probe) => probe.name === name))
       || !matchesLegacyTree(state, receipt) || !originalRootsStillPresent()) {
       throw new Error(MIGRATION_RECOVERY_REFUSAL);
     }
@@ -640,10 +652,10 @@ export function migrateLegacyState(root, {
   }
 
   try {
-    if (probes.stale.length && (!originalRootsStillPresent() || !matchesLegacyTree(state, receipt))) {
+    if (staleProbes.length && (!originalRootsStillPresent() || !matchesLegacyTree(state, receipt))) {
       throw new Error(MIGRATION_RECOVERY_REFUSAL);
     }
-    for (const probe of probes.stale) {
+    for (const probe of staleProbes) {
       if (!sameFileIdentity(probe.stat, lstatSync(probe.path, { throwIfNoEntry: false }))) {
         throw new Error('Legacy migration storage probe changed during retry.');
       }

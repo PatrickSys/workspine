@@ -177,6 +177,32 @@ async function migrate(root, entry, name, hook) {
   return workspace;
 }
 
+test('migration commands agree when an empty legacy probe cannot be verified', async (t) => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'workspine-unverified-probe-'));
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+  fs.mkdirSync(path.join(cwd, '.planning'));
+  writeJson(path.join(cwd, '.planning', 'config.json'), { initVersion: 'v1.1' });
+  fs.mkdtempSync(path.join(cwd, '.workspine-recovery-'));
+  const before = snapshot(cwd);
+  const hook = importHook("Object.defineProperty(process, 'platform', { value: 'win32' });");
+  const guidance = /Stop any running migration, preserve this workspace, and restore a pre-migration backup/;
+
+  for (const args of [MIGRATE, HEALTH, ['init', '--migrate']]) {
+    await t.test(args.join(' '), async () => {
+      const result = await cli(MAIN_CLI, args, cwd, hook);
+      expectStatus(result, 1);
+      if (args === HEALTH) {
+        const { errors } = JSON.parse(result.output);
+        assert.match(errors.find(({ id }) => id === 'E1').fix, guidance);
+        assert.doesNotMatch(result.output, /workspine init --migrate/);
+      } else {
+        assert.match(result.output, guidance);
+      }
+      assert.deepEqual(snapshot(cwd), before);
+    });
+  }
+});
+
 test('migration recovery matrix matches release repairs and refuses interrupted migrations', { concurrency: 4 }, async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'workspine-migration-recovery-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
@@ -648,7 +674,16 @@ test('migration recovery matrix matches release repairs and refuses interrupted 
         assert.match(retry.output, /A previous migration to \.work\/ did not finish/);
         assert.deepEqual(snapshot(cwd), before);
       }
+      const health = await cli(MAIN_CLI, HEALTH, cwd);
+      expectStatus(health, 1);
+      assert.match(JSON.parse(health.output).errors.find(({ id }) => id === 'E1').fix, /Stop any running migration/);
+      assert.deepEqual(snapshot(cwd), before);
     }, releaseCli, MIGRATE, legacyProbeHook(true));
+    const before = snapshot(cwd);
+    const health = await cli(MAIN_CLI, HEALTH, cwd);
+    expectStatus(health, 1);
+    assert.match(JSON.parse(health.output).warnings.find(({ id }) => id === 'W13').fix, /setup --migrate --yes/);
+    assert.deepEqual(snapshot(cwd), before);
     expectStatus(await cli(MAIN_CLI, MIGRATE, cwd), 0);
     assert.deepEqual(backups(cwd), {});
     assert.deepEqual(fs.readFileSync(path.join(cwd, '.work', 'consumer.bin')), CANARY);

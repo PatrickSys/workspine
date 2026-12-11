@@ -28,7 +28,7 @@ import {
 import { resolveWorkspaceContext } from './workspace-root.mjs';
 import { stateAuthorityGate } from './state-dir.mjs';
 import {
-  canResumeMigration, HISTORICAL_RECEIPT_WARNING, inspectMigrationRecovery, LEGACY_LAUNCHER_REPAIR, LEGACY_LAUNCHER_WARNING, MIGRATION_RECOVERY_FIX,
+  decideMigrationRecovery, HISTORICAL_RECEIPT_WARNING, inspectMigrationRecovery, LEGACY_LAUNCHER_REPAIR, LEGACY_LAUNCHER_WARNING, MIGRATION_RECOVERY_FIX,
   PENDING_RECORD_NAME,
 } from './state-migration.mjs';
 import { listMigrationRecoveryDirectories, migrationRecoveryListingError } from './migration-writes.mjs';
@@ -92,29 +92,29 @@ function describeRecoveryDirectory(root, directory) {
   }
 }
 
-function migrationRecoveryWarnings(state) {
+function migrationRecoveryWarnings(state, recovery, directories, { action, staleProbes }) {
   const { root } = state;
-  const directories = listMigrationRecoveryDirectories(root);
   const warnings = directories === null
     ? [{
       id: 'W13', severity: 'WARN', message: migrationRecoveryListingError(root),
       fix: 'Ensure the workspace root can be listed before retrying setup.',
     }]
-    : directories.map((directory) => ({
+    : directories.filter((name) => !staleProbes.some((probe) => probe.name === name)).map((directory) => ({
       id: 'W13', severity: 'WARN', message: describeRecoveryDirectory(root, directory),
       fix: `Preserve ${directory}/ and review its backups before retrying setup.`,
     }));
-  const recovery = inspectMigrationRecovery(state);
   if (recovery.historicalRepair && directories !== null) {
     warnings.unshift({ id: 'W13', severity: 'WARN', message: HISTORICAL_RECEIPT_WARNING, fix: LEGACY_LAUNCHER_REPAIR });
-  } else if (canResumeMigration(state, recovery, directories)) {
+  } else if (action === 'resume') {
     warnings.unshift({
       id: 'W13', severity: 'WARN', message: 'Migration stopped before generation was complete.',
       fix: 'Run `npx -y workspine setup --migrate --yes` to retry migration.',
     });
-  } else if (recovery.retryMarker && directories?.length === 0) {
+  } else if (action === 'retry') {
     warnings.unshift({
-      id: 'W13', severity: 'WARN', message: 'Migration stopped before moving .planning/ and the legacy tree still matches the pending record.',
+      id: 'W13', severity: 'WARN', message: recovery.retryMarker
+        ? 'Migration stopped before moving .planning/ and the legacy tree still matches the pending record.'
+        : `A stopped legacy migration left empty storage (${staleProbes.map(({ name }) => name).join(', ')}).`,
       fix: 'Run `npx -y workspine setup --migrate --yes` to retry migration.',
     });
   } else if (recovery.pending) {
@@ -215,15 +215,21 @@ export function buildHealthReport(ctx, healthArgs = []) {
       };
     }
 
-    const warnings = migrationRecoveryWarnings(state);
+    const recovery = inspectMigrationRecovery(state);
+    const directories = listMigrationRecoveryDirectories(workspaceRoot);
+    const recoveryDecision = decideMigrationRecovery(state, recovery, directories);
+    const warnings = migrationRecoveryWarnings(state, recovery, directories, recoveryDecision);
     const authorityGate = stateAuthorityGate(state);
     if (!authorityGate.allowed) {
+      const recoveryBlocked = state.status === 'legacy_migratable' && recoveryDecision.action === 'refuse';
+      const message = recoveryBlocked ? 'Legacy .planning/ migration recovery could not be verified.' : authorityGate.message;
+      const fix = recoveryBlocked ? MIGRATION_RECOVERY_FIX : authorityGate.message;
       return {
         status: 'broken',
-        errors: [{ id: 'E1', severity: 'ERROR', message: authorityGate.message, fix: authorityGate.message }],
+        errors: [{ id: 'E1', severity: 'ERROR', message, fix }],
         warnings,
         info: [],
-        humanMessage: authorityGate.message,
+        humanMessage: recoveryBlocked ? `${message} ${fix}` : message,
       };
     }
     const cwd = workspaceRoot;

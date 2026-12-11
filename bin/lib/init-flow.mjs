@@ -38,9 +38,8 @@ import {
 import { createInitPromptApi } from './init-prompts.mjs';
 import { createAdapterRegistry } from '../adapters/index.mjs';
 import {
-  canResumeMigration,
   clearStaleMigrationRecord,
-  inspectLegacyRecoveryProbes,
+  decideMigrationRecovery,
   inspectMigrationRecovery,
   migrateLegacyState,
   MIGRATION_RECOVERY_REFUSAL,
@@ -274,17 +273,19 @@ export function preflightLocalUpdateRepair(ctx) {
 
 function checkMigrationRecovery(state, recovery, { wantsMigration = false, init = false } = {}) {
   const directories = listMigrationRecoveryDirectories(state.root);
-  if (directories === null) return `${migrationRecoveryListingError(state.root)} No files were written.`;
-  if (wantsMigration && canResumeMigration(state, recovery, directories)) return null;
-  const probes = wantsMigration ? inspectLegacyRecoveryProbes(state, directories) : { retained: directories };
-  if (probes.active) return MIGRATION_RECOVERY_REFUSAL;
+  if (directories === null) return { error: `${migrationRecoveryListingError(state.root)} No files were written.` };
   const repairHistoricalMove = init && recovery.historicalRepair;
-  if (recovery.pending && !repairHistoricalMove && !(wantsMigration && recovery.retryMarker)) return MIGRATION_RECOVERY_REFUSAL;
-  if (probes.retained.length > 0) {
-    if (recovery.pending && !repairHistoricalMove) return MIGRATION_RECOVERY_REFUSAL;
-    console.error(`WARNING: Retained migration recovery directories: ${probes.retained.join(', ')}. Run \`npx -y workspine health\` for details.`);
+  if (wantsMigration && !repairHistoricalMove) {
+    const { action } = decideMigrationRecovery(state, recovery, directories);
+    if (action === 'refuse') return { error: MIGRATION_RECOVERY_REFUSAL };
+    if (action !== 'proceed') return { action };
+  } else if (recovery.pending && !repairHistoricalMove) {
+    return { error: MIGRATION_RECOVERY_REFUSAL };
   }
-  return null;
+  if (directories.length > 0) {
+    console.error(`WARNING: Retained migration recovery directories: ${directories.join(', ')}. Run \`npx -y workspine health\` for details.`);
+  }
+  return { action: 'proceed' };
 }
 
 export function createCmdInit(ctx) {
@@ -352,13 +353,13 @@ export function createCmdInit(ctx) {
 
     let state = resolveStateDir(initCtx.cwd);
     let recovery = inspectMigrationRecovery(state);
-    const recoveryError = checkMigrationRecovery(state, recovery, { wantsMigration, init: true });
+    const { action, error: recoveryError } = checkMigrationRecovery(state, recovery, { wantsMigration, init: true });
     if (recoveryError) {
       console.error(`ERROR: ${recoveryError}`);
       process.exitCode = 1;
       return;
     }
-    if (wantsMigration && recovery.resumeMarker) {
+    if (action === 'resume') {
       try {
         restoreInterruptedMigration(state, recovery);
         state = resolveStateDir(initCtx.cwd);
@@ -650,7 +651,7 @@ export function createCmdUpdate(ctx) {
     const state = resolveStateDir(ctx.cwd);
     const isDry = updateArgs.includes('--dry-run') || updateArgs.includes('--dry');
     const recovery = inspectMigrationRecovery(state);
-    const refusal = checkMigrationRecovery(state, recovery) ?? stateAuthorityGate(state).message;
+    const refusal = checkMigrationRecovery(state, recovery).error ?? stateAuthorityGate(state).message;
     if (refusal) {
       console.error(`ERROR: ${refusal}`);
       printRepoUpdateBoundary(ctx, { failed: true });
