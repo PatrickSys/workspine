@@ -7,7 +7,10 @@ import { promptConfirm, promptMultiSelect } from './init-prompts.mjs';
 import { parseFlagValue } from './cli-utils.mjs';
 import { GLOBAL_AGENT_OPTIONS, validateCommandShape } from './init-runtime.mjs';
 import { resolveStateDir, stateAuthorityGate } from './state-dir.mjs';
-import { clearStaleMigrationRecord, inspectMigrationRecovery, MIGRATION_RECOVERY_REFUSAL } from './state-migration.mjs';
+import {
+  clearStaleMigrationRecord, inspectMigrationRecovery, LEGACY_LAUNCHER_REPAIR, LEGACY_LAUNCHER_WARNING,
+  MIGRATION_RECOVERY_REFUSAL,
+} from './state-migration.mjs';
 import { listMigrationRecoveryDirectories, migrationRecoveryListingError } from './migration-writes.mjs';
 import { buildDefaultConfig } from './config.mjs';
 
@@ -160,7 +163,7 @@ export function createCmdSetup(ctx) {
     const root = rootInfo.root;
     const state = resolveStateDir(root);
     const recovery = inspectMigrationRecovery(state);
-    if (recovery.pending) return fail(MIGRATION_RECOVERY_REFUSAL);
+    if (recovery.pending && !(migrate && recovery.retryMarker)) return fail(MIGRATION_RECOVERY_REFUSAL);
     const recoveryDirectories = listMigrationRecoveryDirectories(root);
     if (recoveryDirectories === null) {
       return fail(`${migrationRecoveryListingError(root)} No files were written. Run \`npx -y workspine health\` to inspect the state before retrying.`);
@@ -172,6 +175,9 @@ export function createCmdSetup(ctx) {
       console.error(`WARNING: Retained migration recovery directories: ${recoveryDirectories.join(', ')}. Run \`npx -y workspine health\` for details.`);
     }
     if (state.status === 'current') {
+      if (recovery.legacyLauncher) {
+        return fail(`${LEGACY_LAUNCHER_WARNING} ${LEGACY_LAUNCHER_REPAIR}`);
+      }
       const removedMarker = !dryRun && clearStaleMigrationRecord(state, recovery);
       const noWrites = removedMarker ? '' : ' No files were written.';
       console.log(`Workspine state already exists at ${root}.${noWrites} Run \`npx -y workspine update\` to refresh generated surfaces or \`npx -y workspine health\` to inspect it.`);

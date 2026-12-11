@@ -27,7 +27,10 @@ import {
 } from './init-flow.mjs';
 import { resolveWorkspaceContext } from './workspace-root.mjs';
 import { stateAuthorityGate } from './state-dir.mjs';
-import { inspectMigrationRecovery, MIGRATION_RECOVERY_FIX, PENDING_RECORD_NAME } from './state-migration.mjs';
+import {
+  inspectMigrationRecovery, LEGACY_LAUNCHER_REPAIR, LEGACY_LAUNCHER_WARNING, MIGRATION_RECOVERY_FIX,
+  PENDING_RECORD_NAME,
+} from './state-migration.mjs';
 import { listMigrationRecoveryDirectories, migrationRecoveryListingError } from './migration-writes.mjs';
 import { WORKFLOW_ID_PREFIX } from './workflows.mjs';
 
@@ -102,7 +105,12 @@ function migrationRecoveryWarnings(state) {
       fix: `Preserve ${directory}/ and review its backups before retrying setup.`,
     }));
   const recovery = inspectMigrationRecovery(state);
-  if (recovery.pending) {
+  if (recovery.retryMarker && directories?.length === 0) {
+    warnings.unshift({
+      id: 'W13', severity: 'WARN', message: 'Migration stopped before moving .planning/ and the legacy tree still matches the pending record.',
+      fix: 'Run `npx -y workspine setup --migrate --yes` to retry migration.',
+    });
+  } else if (recovery.pending) {
     warnings.unshift({
       id: 'W13', severity: 'WARN', message: `${recovery.pending} is pending or could not be verified as complete.`,
       fix: MIGRATION_RECOVERY_FIX,
@@ -117,6 +125,11 @@ function migrationRecoveryWarnings(state) {
     warnings.unshift({
       id: 'W13', severity: 'WARN', message: `Stale migration record ${PENDING_RECORD_NAME}.`,
       fix: `Run \`${command}\` to remove it.`,
+    });
+  } else if (recovery.legacyLauncher && directories?.length === 0) {
+    warnings.unshift({
+      id: 'W13', severity: 'WARN', message: LEGACY_LAUNCHER_WARNING,
+      fix: LEGACY_LAUNCHER_REPAIR,
     });
   }
   return warnings;

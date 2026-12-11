@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 const { execFile } = require('node:child_process');
 const { createHash } = require('node:crypto');
+const { once } = require('node:events');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -14,9 +15,11 @@ const LAUNCHER = '.work/bin/gsdd.mjs';
 const MARKER = '.workspine-migration-pending.json';
 const CANARY = Buffer.from([0, 1, 13, 10, 255]);
 const COMMANDS = [['setup', '--yes'], ['init'], ['update']];
+const MIGRATE = ['setup', '--migrate', '--yes'];
+const HEALTH = ['health', '--json'];
 
-async function run(command, args, cwd, options = {}) {
-  const childOptions = {
+function childOptions(cwd, options) {
+  return {
     cwd,
     encoding: 'utf8',
     env: {
@@ -27,8 +30,11 @@ async function run(command, args, cwd, options = {}) {
       ...options,
     },
   };
+}
+
+async function run(command, args, cwd, options = {}) {
   return new Promise((resolve, reject) => {
-    execFile(command, args, childOptions, (error, stdout, stderr) => {
+    execFile(command, args, childOptions(cwd, options), (error, stdout, stderr) => {
       if (error && !Number.isInteger(error.code)) return reject(error);
       resolve({ status: error?.code ?? 0, output: stdout + stderr });
     });
@@ -85,6 +91,11 @@ function renameHook(target, action, receiptStatus = null) {
         && (${JSON.stringify(receiptStatus)} === null
           || JSON.parse(fs.readFileSync(source, 'utf8')).status === ${JSON.stringify(receiptStatus)});
       if (matches && ${JSON.stringify(action)} === 'before') process.exit(73);
+      if (matches && ${JSON.stringify(action)} === 'pause') {
+        fs.writeSync(1, 'paused before rename');
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30_000);
+        process.exit(74);
+      }
       if (matches && ${JSON.stringify(action)} === 'deny') {
         throw Object.assign(new Error('Injected receipt replacement denial'), { code: 'EPERM' });
       }
@@ -93,6 +104,29 @@ function renameHook(target, action, receiptStatus = null) {
     };
     syncBuiltinESMExports();
   `);
+}
+
+async function withPausedMigration(cwd, whilePaused) {
+  const hook = renameHook('.work', 'pause');
+  let child;
+  const paused = new Promise((resolve, reject) => {
+    child = execFile(process.execPath, [MAIN_CLI, ...MIGRATE], childOptions(cwd, hook), (error) => {
+      reject(error ?? new Error('Migration exited before reaching the rename.'));
+    });
+    let output = '';
+    child.stdout.on('data', (data) => {
+      output += data;
+      if (output.includes('paused before rename')) resolve();
+    });
+  });
+  const stopped = once(child, 'close');
+  try {
+    await paused;
+    await whilePaused();
+  } finally {
+    if (child.exitCode === null) child.kill('SIGKILL');
+    await stopped;
+  }
 }
 
 function denyMarkerRead() {
@@ -118,7 +152,7 @@ async function migrate(root, entry, name, hook) {
   fs.writeFileSync(path.join(legacy, 'config.json'), '{"initVersion":"v1.1"}');
   fs.writeFileSync(path.join(legacy, 'consumer.bin'), CANARY);
   fs.writeFileSync(path.join(workspace, '.gitignore'), 'consumer-output/\n');
-  expectStatus(await cli(entry, ['setup', '--migrate', '--yes'], workspace, hook), hook ? 73 : 0);
+  expectStatus(await cli(entry, MIGRATE, workspace, hook), hook ? 73 : 0);
   return workspace;
 }
 
@@ -126,8 +160,24 @@ test('migration recovery matrix matches release repairs and refuses interrupted 
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'workspine-migration-recovery-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
   const source = path.join(root, 'release-source');
-  expectStatus(await run('git', ['clone', '--shared', '--quiet', '--branch', 'v0.36.0', REPO, source], root), 0);
+  const legacySource = path.join(root, 'legacy-source');
+  await Promise.all([[source, 'v0.36.0'], [legacySource, 'v0.27.0']].map(async ([destination, tag]) => {
+    expectStatus(await run('git', ['clone', '--shared', '--quiet', '--branch', tag, REPO, destination], root), 0);
+  }));
   const releaseCli = path.join(source, 'bin', 'gsdd.mjs');
+  const legacySeed = path.join(root, 'legacy-seed');
+  fs.mkdirSync(legacySeed);
+  expectStatus(await cli(path.join(legacySource, 'bin', 'gsdd.mjs'), ['init', '--auto', '--tools', 'agents'], legacySeed), 0);
+  const planning = path.join(legacySeed, '.planning');
+  assert.equal(json(path.join(planning, 'config.json')).initVersion, 'v1.1');
+  fs.writeFileSync(path.join(planning, 'consumer.bin'), CANARY);
+  const legacyBefore = snapshot(legacySeed);
+  async function interruptLegacy(name, entry, point) {
+    const workspace = path.join(root, name);
+    fs.cpSync(legacySeed, workspace, { recursive: true });
+    expectStatus(await cli(entry, MIGRATE, workspace, renameHook('.work', point)), 73);
+    return workspace;
+  }
   const packageFile = path.join(source, 'package.json');
   // The release workflow sets the published package version before packing.
   writeJson(packageFile, { ...json(packageFile), version: '0.36.0' });
@@ -160,6 +210,22 @@ test('migration recovery matrix matches release repairs and refuses interrupted 
   assert.equal(json(path.join(refreshed, RECEIPT)).status, undefined);
   expectStatus(await run('git', ['checkout', '--quiet', '--force', 'v0.36.0'], source), 0);
   writeJson(packageFile, { ...json(packageFile), version: '0.36.0' });
+
+  const [releaseBeforeRename, mainBeforeRename, releaseAfterRename] = await Promise.all([
+    interruptLegacy('release-before-rename', releaseCli, 'before'),
+    interruptLegacy('main-before-rename', MAIN_CLI, 'before'),
+    interruptLegacy('release-after-rename', releaseCli, 'after'),
+  ]);
+  assert.deepEqual(snapshot(releaseBeforeRename), legacyBefore);
+  const { [MARKER]: pendingRecord, ...mainBefore } = snapshot(mainBeforeRename);
+  assert.ok(pendingRecord['record.json']);
+  assert.deepEqual(mainBefore, legacyBefore);
+  assert.deepEqual(snapshot(path.join(releaseAfterRename, '.work')), legacyBefore['.planning']);
+  assert.equal(snapshot(path.join(releaseAfterRename, '.planning')), null);
+  assert.equal(snapshot(path.join(releaseAfterRename, RECEIPT)), null);
+  assert.equal(snapshot(path.join(releaseAfterRename, MARKER)), null);
+  assert.match(fs.readFileSync(path.join(releaseAfterRename, LAUNCHER), 'utf8'), /Usage: node \.planning\/bin\/gsdd\.mjs /);
+  assert.equal(json(path.join(releaseAfterRename, MANIFEST)).runtimeHelpers['bin/gsdd.mjs'], hash(path.join(releaseAfterRename, LAUNCHER)));
 
   const [clean, completed, pending, absent] = await Promise.all([
     migrate(root, MAIN_CLI, 'main-clean'),
@@ -216,12 +282,41 @@ test('migration recovery matrix matches release repairs and refuses interrupted 
     { name: 'statusless receipt with deleted launcher and unknown manifest hash', seed: refreshed, launcher: 'missing', manifest: 'unknown', tag: normal, main: refuse },
     { name: 'statusless receipt with deleted launcher and pre-migration manifest', seed: historical, launcher: 'missing', manifest: 'predates', tag: ['refuse', 'refresh', 'refresh'], main: refuse },
     { name: 'statusless receipt replacement denied', seed: historical, tag: normal, main: ['keep', 'refuse', 'refuse'], deny: true },
+    {
+      name: 'v0.36.0 stops before moving an intact v0.27.0 workspace',
+      seed: releaseBeforeRename, commands: [MIGRATE, HEALTH], tag: ['migrate', 'migrate-from-health'],
+    },
+    {
+      name: 'main stops before moving an intact v0.27.0 workspace and leaves a pending record',
+      seed: mainBeforeRename, commands: [MIGRATE, HEALTH], tag: ['migrate', 'migrate-from-health'],
+    },
+    {
+      name: 'legacy bytes changed after main stops before the move',
+      seed: mainBeforeRename, commands: [MIGRATE, ['init', '--migrate']], changedLegacy: true,
+      tag: ['migrate', 'migrate'], main: refuse,
+    },
+    {
+      name: 'pre-release pending record lacks migration process identity',
+      seed: mainBeforeRename, commands: [MIGRATE, ['init', '--migrate']], ownerless: true,
+      tag: ['migrate', 'migrate'], main: refuse,
+    },
+    {
+      name: 'retained recovery files beside an intact legacy tree and a stopped migration',
+      seed: mainBeforeRename, commands: [MIGRATE, ['init', '--migrate']], retainedBackup: true,
+      tag: ['migrate', 'migrate'], main: refuse,
+    },
+    {
+      name: 'v0.36.0 stops after moving a v0.27.0 workspace before its receipt',
+      seed: releaseAfterRename, commands: [MIGRATE, ['init'], ['update'], HEALTH],
+      tag: ['keep', 'repair', 'ownership-refusal', 'health-gap'],
+      main: ['repair-guidance', 'repair', 'ownership-refusal', 'health-gap'],
+    },
   ];
 
   await Promise.all(rows.map((row, index) =>
     t.test(row.name, async (rowTest) => {
       for (const [cliName, entry, expected] of [['v0.36.0', releaseCli, row.tag], ['main', MAIN_CLI, row.main ?? row.tag]]) {
-        for (const [command, args] of COMMANDS.entries()) {
+        for (const [command, args] of (row.commands ?? COMMANDS).entries()) {
           await rowTest.test(`${cliName} ${args.join(' ')}`, async () => {
             const cwd = path.join(root, `case-${index}-${cliName}-${command}`);
             fs.cpSync(row.seed, cwd, { recursive: true });
@@ -243,6 +338,16 @@ test('migration recovery matrix matches release repairs and refuses interrupted 
             if (row.marker === 'empty') fs.mkdirSync(marker);
             if (row.marker === 'file') writeJson(marker, { ...completeReceipt, status: 'pending' });
             if (row.marker === 'other') writeJson(marker, { ...completeReceipt, status: 'pending', pre_migration_tree_sha256: 'a'.repeat(64) });
+            if (row.changedLegacy) fs.writeFileSync(path.join(cwd, '.planning', 'changed.txt'), 'consumer edit\n');
+            if (row.ownerless) {
+              const owner = fs.readdirSync(marker).find((name) => name.startsWith('owner-'));
+              if (owner) fs.unlinkSync(path.join(marker, owner));
+            }
+            if (row.retainedBackup) {
+              const retained = path.join(cwd, '.workspine-recovery-retained');
+              fs.mkdirSync(retained);
+              fs.writeFileSync(path.join(retained, 'backup'), 'preserve\n');
+            }
 
             const before = snapshot(cwd);
             const beforeBackups = backups(cwd);
@@ -252,7 +357,53 @@ test('migration recovery matrix matches release repairs and refuses interrupted 
             const hook = deny ? renameHook(RECEIPT, 'deny', 'complete') : row.unreadable ? denyMarkerRead() : row.hook;
             const result = await cli(entry, args, cwd, hook);
             const outcome = expected[command];
-            expectStatus(result, outcome === 'refuse' ? 1 : 0);
+            if (outcome === 'migrate' || outcome === 'migrate-from-health') {
+              if (outcome === 'migrate-from-health') {
+                expectStatus(result, 1);
+                assert.deepEqual(snapshot(cwd), before);
+                const health = JSON.parse(result.output);
+                const fix = health.errors.find(({ id }) => id === 'E1').fix;
+                const repairCommand = /Run `npx -y workspine (init --migrate)`/.exec(fix);
+                assert.ok(repairCommand, fix);
+                if (cliName === 'main' && beforeMarker) {
+                  assert.match(health.warnings.find(({ id }) => id === 'W13').fix, /setup --migrate --yes/);
+                }
+                expectStatus(await cli(entry, repairCommand[1].split(' '), cwd), 0);
+              } else {
+                expectStatus(result, 0);
+              }
+              assert.equal(snapshot(path.join(cwd, '.planning')), null);
+              assert.deepEqual(snapshot(marker), cliName === 'main' ? null : beforeMarker);
+              assert.equal(json(receipt).status, cliName === 'main' ? 'complete' : undefined);
+              assert.deepEqual(fs.readFileSync(path.join(cwd, '.work', 'consumer.bin')), CANARY);
+              assert.equal(hash(launcher), json(manifest).runtimeHelpers['bin/gsdd.mjs']);
+              return;
+            }
+            if (outcome === 'health-gap') {
+              expectStatus(result, 0);
+              assert.deepEqual(snapshot(cwd), before);
+              const warning = JSON.parse(result.output).warnings.find(({ id }) => id === 'W13');
+              if (cliName === 'main') {
+                assert.match(warning.message, /Incomplete legacy migration/);
+                assert.match(warning.fix, /npx -y workspine init/);
+              } else {
+                assert.equal(warning, undefined);
+              }
+              return;
+            }
+            if (outcome === 'repair-guidance' || outcome === 'ownership-refusal') {
+              expectStatus(result, 1);
+              assert.doesNotMatch(result.output, /state already exists|Setup complete|Repository update complete/);
+              assert.deepEqual(snapshot(cwd), before);
+              if (outcome === 'ownership-refusal') {
+                assert.match(result.output, /generation manifest ownership is missing or corrupt/);
+                return;
+              }
+              assert.match(result.output, /Incomplete legacy migration.*npx -y workspine init/);
+              expectStatus(await cli(entry, ['init'], cwd), 0);
+            } else {
+              expectStatus(result, outcome === 'refuse' ? 1 : 0);
+            }
             if (outcome === 'refuse') {
               assert.doesNotMatch(result.output, /state already exists|Setup complete|Repository update complete/);
               if (cliName === 'main') assert.match(result.output, /A previous migration to \.work\/ did not finish/);
@@ -276,10 +427,32 @@ test('migration recovery matrix matches release repairs and refuses interrupted 
               assert.deepEqual(snapshot(cwd), before);
             } else {
               assert.equal(hash(launcher), json(manifest).runtimeHelpers['bin/gsdd.mjs']);
-              if (cliName === 'main') assert.deepEqual(json(receipt), { ...beforeReceipt, status: 'complete' });
+              if (outcome === 'repair' || outcome === 'repair-guidance') {
+                assert.match(fs.readFileSync(launcher, 'utf8'), /Usage: node \.work\/bin\/gsdd\.mjs /);
+                assert.equal(snapshot(receipt), null);
+              } else if (cliName === 'main') {
+                assert.deepEqual(json(receipt), { ...beforeReceipt, status: 'complete' });
+              }
             }
           });
         }
       }
     })));
+
+  await t.test('a live migration and a live retry both keep exclusive ownership before the rename', async () => {
+    const cwd = path.join(root, 'live-owner');
+    fs.cpSync(legacySeed, cwd, { recursive: true });
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await withPausedMigration(cwd, async () => {
+        const before = snapshot(cwd);
+        const retry = await cli(MAIN_CLI, MIGRATE, cwd);
+        expectStatus(retry, 1);
+        assert.match(retry.output, /A previous migration to \.work\/ did not finish/);
+        assert.deepEqual(snapshot(cwd), before);
+      });
+    }
+    expectStatus(await cli(MAIN_CLI, MIGRATE, cwd), 0);
+    assert.equal(snapshot(path.join(cwd, MARKER)), null);
+    assert.deepEqual(fs.readFileSync(path.join(cwd, '.work', 'consumer.bin')), CANARY);
+  });
 });
