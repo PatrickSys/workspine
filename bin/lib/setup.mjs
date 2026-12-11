@@ -8,10 +8,10 @@ import { parseFlagValue } from './cli-utils.mjs';
 import { GLOBAL_AGENT_OPTIONS, validateCommandShape } from './init-runtime.mjs';
 import { resolveStateDir, stateAuthorityGate } from './state-dir.mjs';
 import {
-  clearStaleMigrationRecord, inspectMigrationRecovery, LEGACY_LAUNCHER_REPAIR, LEGACY_LAUNCHER_WARNING,
+  canResumeMigration, clearStaleMigrationRecord, HISTORICAL_RECEIPT_WARNING, inspectLegacyRecoveryProbes, inspectMigrationRecovery, LEGACY_LAUNCHER_REPAIR, LEGACY_LAUNCHER_WARNING,
   MIGRATION_RECOVERY_REFUSAL,
 } from './state-migration.mjs';
-import { listMigrationRecoveryDirectories, migrationRecoveryListingError } from './migration-writes.mjs';
+import { listMigrationRecoveryDirectories, migrationRecoveryListingError, reportMigrationOriginals } from './migration-writes.mjs';
 import { buildDefaultConfig } from './config.mjs';
 
 const PROJECT_AGENTS = new Set(['claude', 'opencode', 'codex', 'generic']);
@@ -163,22 +163,28 @@ export function createCmdSetup(ctx) {
     const root = rootInfo.root;
     const state = resolveStateDir(root);
     const recovery = inspectMigrationRecovery(state);
-    if (recovery.pending && !(migrate && recovery.retryMarker)) return fail(MIGRATION_RECOVERY_REFUSAL);
     const recoveryDirectories = listMigrationRecoveryDirectories(root);
     if (recoveryDirectories === null) {
       return fail(`${migrationRecoveryListingError(root)} No files were written. Run \`npx -y workspine health\` to inspect the state before retrying.`);
     }
-    if (recoveryDirectories.length > 0) {
+    if (recovery.historicalRepair) {
+      return fail(`${HISTORICAL_RECEIPT_WARNING} ${LEGACY_LAUNCHER_REPAIR}`);
+    }
+    const resume = migrate && canResumeMigration(state, recovery, recoveryDirectories);
+    if (recovery.pending && !(migrate && recovery.retryMarker) && !resume) return fail(MIGRATION_RECOVERY_REFUSAL);
+    const retained = migrate ? inspectLegacyRecoveryProbes(state, recoveryDirectories).retained : recoveryDirectories;
+    if (retained.length > 0 && !resume) {
       if (state.status !== 'current' || !['complete', 'historical'].includes(recovery.receipt)) {
         return fail(MIGRATION_RECOVERY_REFUSAL);
       }
-      console.error(`WARNING: Retained migration recovery directories: ${recoveryDirectories.join(', ')}. Run \`npx -y workspine health\` for details.`);
+      console.error(`WARNING: Retained migration recovery directories: ${retained.join(', ')}. Run \`npx -y workspine health\` for details.`);
     }
-    if (state.status === 'current') {
+    if (state.status === 'current' && !resume) {
       if (recovery.legacyLauncher) {
         return fail(`${LEGACY_LAUNCHER_WARNING} ${LEGACY_LAUNCHER_REPAIR}`);
       }
       const removedMarker = !dryRun && clearStaleMigrationRecord(state, recovery);
+      reportMigrationOriginals(root);
       const noWrites = removedMarker ? '' : ' No files were written.';
       console.log(`Workspine state already exists at ${root}.${noWrites} Run \`npx -y workspine update\` to refresh generated surfaces or \`npx -y workspine health\` to inspect it.`);
       return;

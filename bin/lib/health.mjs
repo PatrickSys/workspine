@@ -28,7 +28,7 @@ import {
 import { resolveWorkspaceContext } from './workspace-root.mjs';
 import { stateAuthorityGate } from './state-dir.mjs';
 import {
-  inspectMigrationRecovery, LEGACY_LAUNCHER_REPAIR, LEGACY_LAUNCHER_WARNING, MIGRATION_RECOVERY_FIX,
+  canResumeMigration, HISTORICAL_RECEIPT_WARNING, inspectMigrationRecovery, LEGACY_LAUNCHER_REPAIR, LEGACY_LAUNCHER_WARNING, MIGRATION_RECOVERY_FIX,
   PENDING_RECORD_NAME,
 } from './state-migration.mjs';
 import { listMigrationRecoveryDirectories, migrationRecoveryListingError } from './migration-writes.mjs';
@@ -105,7 +105,14 @@ function migrationRecoveryWarnings(state) {
       fix: `Preserve ${directory}/ and review its backups before retrying setup.`,
     }));
   const recovery = inspectMigrationRecovery(state);
-  if (recovery.retryMarker && directories?.length === 0) {
+  if (recovery.historicalRepair && directories !== null) {
+    warnings.unshift({ id: 'W13', severity: 'WARN', message: HISTORICAL_RECEIPT_WARNING, fix: LEGACY_LAUNCHER_REPAIR });
+  } else if (canResumeMigration(state, recovery, directories)) {
+    warnings.unshift({
+      id: 'W13', severity: 'WARN', message: 'Migration stopped before generation was complete.',
+      fix: 'Run `npx -y workspine setup --migrate --yes` to retry migration.',
+    });
+  } else if (recovery.retryMarker && directories?.length === 0) {
     warnings.unshift({
       id: 'W13', severity: 'WARN', message: 'Migration stopped before moving .planning/ and the legacy tree still matches the pending record.',
       fix: 'Run `npx -y workspine setup --migrate --yes` to retry migration.',

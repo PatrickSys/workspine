@@ -1,7 +1,7 @@
 import { existsSync, lstatSync, readFileSync, realpathSync, readdirSync, statSync } from 'fs';
 import { dirname, join, isAbsolute, relative, resolve, sep } from 'path';
 import { writeFileAtomic } from './atomic-write.mjs';
-import { chmodSync, cpSync, createMigrationWriteJournal, listMigrationRecoveryDirectories, migrationRecoveryListingError, mkdirSync, unlinkSync, writeFileSync } from './migration-writes.mjs';
+import { chmodSync, cpSync, createMigrationWriteJournal, listMigrationRecoveryDirectories, migrationRecoveryListingError, mkdirSync, reportMigrationOriginals, syncMigrationDirectory, unlinkSync, writeFileSync } from './migration-writes.mjs';
 import {
   buildPlanningCliHelperEntries,
   getDelegateContent,
@@ -38,11 +38,14 @@ import {
 import { createInitPromptApi } from './init-prompts.mjs';
 import { createAdapterRegistry } from '../adapters/index.mjs';
 import {
+  canResumeMigration,
   clearStaleMigrationRecord,
+  inspectLegacyRecoveryProbes,
   inspectMigrationRecovery,
   migrateLegacyState,
   MIGRATION_RECOVERY_REFUSAL,
   recordHistoricalMigrationCompletion,
+  restoreInterruptedMigration,
 } from './state-migration.mjs';
 import { resolveStateDir, stateAuthorityGate, MIGRATION_COMMAND } from './state-dir.mjs';
 import { resolveWorkspaceContext } from './workspace-root.mjs';
@@ -269,13 +272,17 @@ export function preflightLocalUpdateRepair(ctx) {
   }
 }
 
-function checkMigrationRecovery(state, recovery, wantsMigration = false) {
-  if (recovery.pending && !(wantsMigration && recovery.retryMarker)) return MIGRATION_RECOVERY_REFUSAL;
+function checkMigrationRecovery(state, recovery, { wantsMigration = false, init = false } = {}) {
   const directories = listMigrationRecoveryDirectories(state.root);
   if (directories === null) return `${migrationRecoveryListingError(state.root)} No files were written.`;
-  if (directories.length > 0) {
-    if (recovery.pending) return MIGRATION_RECOVERY_REFUSAL;
-    console.error(`WARNING: Retained migration recovery directories: ${directories.join(', ')}. Run \`npx -y workspine health\` for details.`);
+  if (wantsMigration && canResumeMigration(state, recovery, directories)) return null;
+  const probes = wantsMigration ? inspectLegacyRecoveryProbes(state, directories) : { retained: directories };
+  if (probes.active) return MIGRATION_RECOVERY_REFUSAL;
+  const repairHistoricalMove = init && recovery.historicalRepair;
+  if (recovery.pending && !repairHistoricalMove && !(wantsMigration && recovery.retryMarker)) return MIGRATION_RECOVERY_REFUSAL;
+  if (probes.retained.length > 0) {
+    if (recovery.pending && !repairHistoricalMove) return MIGRATION_RECOVERY_REFUSAL;
+    console.error(`WARNING: Retained migration recovery directories: ${probes.retained.join(', ')}. Run \`npx -y workspine health\` for details.`);
   }
   return null;
 }
@@ -344,12 +351,23 @@ export function createCmdInit(ctx) {
     }
 
     let state = resolveStateDir(initCtx.cwd);
-    const recovery = inspectMigrationRecovery(state);
-    const recoveryError = checkMigrationRecovery(state, recovery, wantsMigration);
+    let recovery = inspectMigrationRecovery(state);
+    const recoveryError = checkMigrationRecovery(state, recovery, { wantsMigration, init: true });
     if (recoveryError) {
       console.error(`ERROR: ${recoveryError}`);
       process.exitCode = 1;
       return;
+    }
+    if (wantsMigration && recovery.resumeMarker) {
+      try {
+        restoreInterruptedMigration(state, recovery);
+        state = resolveStateDir(initCtx.cwd);
+        recovery = inspectMigrationRecovery(state);
+      } catch (error) {
+        console.error(`ERROR: Could not restore the interrupted migration: ${String(error?.message ?? error)}`);
+        process.exitCode = 1;
+        return;
+      }
     }
     const promptApi = ctx.initPromptApi || createInitPromptApi();
     let interactiveSession;
@@ -396,8 +414,13 @@ export function createCmdInit(ctx) {
         preflightPlanningCliHelpersReadOnly(legacyCtx);
         validateMigrationDestinations({ ...legacyCtx, briefSource });
         migrationWrites = createMigrationWriteJournal(initCtx.cwd, writeFileAtomic);
-        migrationWrites.preflight();
-        migration = migrateLegacyState(initCtx.cwd, { retryMarker: recovery.retryMarker });
+        migration = migrateLegacyState(initCtx.cwd, {
+          retryMarker: recovery.retryMarker,
+          prepare(path, receipt) {
+            migrationWrites.preflight(path);
+            migrationWrites.attach(receipt);
+          },
+        });
       } catch (error) {
         console.error(`ERROR: Legacy state migration failed: ${String(error?.message ?? error)}`);
         process.exitCode = 1;
@@ -432,6 +455,7 @@ export function createCmdInit(ctx) {
         interactiveSession, isAuto, promptApi, briefSource, isMigration: Boolean(migration), state, recovery,
       });
       const selectedConfig = await (migration ? migrationWrites.run(initialize) : initialize());
+      migrationWrites?.syncWrittenFiles();
       migration?.complete();
       initializedConfig = selectedConfig;
     } catch (error) {
@@ -457,9 +481,14 @@ export function createCmdInit(ctx) {
 
     if (migration) {
       try {
-        migrationWrites.discard();
+        if (initializedConfig) {
+          syncMigrationDirectory(state.dir);
+          migrationWrites.finish();
+        } else {
+          migrationWrites.discard();
+        }
       } catch (error) {
-        console.error(`WARNING: Could not remove migration recovery files: ${String(error?.message ?? error)}`);
+        console.error(`WARNING: Could not finalize migration recovery files in ${migrationWrites.recoveryDirectory}: ${String(error?.message ?? error)}`);
       }
       try {
         migration.releasePendingRecord();
@@ -470,7 +499,10 @@ export function createCmdInit(ctx) {
       }
     }
 
-    if (initializedConfig) printInitializationSuccess(initializedConfig, interactiveSession);
+    if (initializedConfig) {
+      if (migration) reportMigrationOriginals(initCtx.cwd);
+      printInitializationSuccess(initializedConfig, interactiveSession);
+    }
   };
 
   async function initializeWorkspace(initCtx, { interactiveSession, isAuto, promptApi, briefSource, isMigration, state, recovery }) {
@@ -589,6 +621,7 @@ export function createCmdInit(ctx) {
     });
     applyObsoleteRuntimeHelperCleanup(planningDir, runtimeGeneration.obsoleteRuntimeHelpers);
     writeManifest(planningDir, manifest);
+    if (recovery.historicalRepair) recordHistoricalMigrationCompletion(planningDir, { receipt: 'historical' });
     console.log('  - wrote generation manifest');
     return selectedConfig;
   }
