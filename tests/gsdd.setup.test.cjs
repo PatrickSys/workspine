@@ -223,6 +223,67 @@ describe('gsdd setup facade', () => {
     assert.ok(!fs.existsSync(path.join(tmpDir, '.planning')));
   });
 
+  test('migration leaves a read-only gitignore workspace intact and succeeds after permissions are restored', () => {
+    const legacy = path.join(tmpDir, '.planning');
+    const work = path.join(tmpDir, '.work');
+    const gitignore = path.join(tmpDir, '.gitignore');
+    const roadmap = '# Legacy roadmap\r\n';
+    const plan = Buffer.from([0, 1, 13, 10, 255]);
+    const args = ['setup', '--migrate', '--yes'];
+    const entry = path.join(ROOT, 'bin', 'gsdd.mjs');
+    writeFile(path.join(legacy, 'config.json'), JSON.stringify({ initVersion: 'v1.1' }));
+    writeFile(path.join(legacy, 'ROADMAP.md'), roadmap);
+    writeFile(path.join(legacy, 'phases', '01-pilot', 'PLAN.md'), plan);
+    writeFile(gitignore, 'node_modules/\n');
+    const before = snapshotTree(tmpDir);
+
+    // On Windows chmod sets the file's read-only attribute.
+    const mode = fs.statSync(gitignore).mode;
+    fs.chmodSync(gitignore, 0o444);
+    try {
+      const refused = runInstalled(entry, tmpDir, args);
+      const output = refused.stdout + refused.stderr;
+      assert.strictEqual(refused.status, 1, output);
+      assert.ok(fs.existsSync(legacy), output);
+      assert.deepStrictEqual(snapshotTree(tmpDir), before, 'refusal must preserve every path and byte');
+      assert.match(output, /\.gitignore.*not writable/);
+    } finally {
+      fs.chmodSync(gitignore, mode);
+    }
+
+    // Fail the last write, after templates, skills and continuity files have been generated.
+    const denyManifest = `
+      import fs from 'node:fs';
+      import { syncBuiltinESMExports } from 'node:module';
+      import { resolve } from 'node:path';
+      const rename = fs.renameSync;
+      fs.renameSync = (source, destination) => {
+        if (destination === resolve('.work', 'generation-manifest.json')) {
+          throw Object.assign(new Error('Injected EPERM writing the generation manifest'), { code: 'EPERM' });
+        }
+        return rename(source, destination);
+      };
+      syncBuiltinESMExports();
+    `;
+    const interrupted = runInstalled(entry, tmpDir, args, {
+      NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent(denyManifest)}`,
+    });
+    const interruption = interrupted.stdout + interrupted.stderr;
+    assert.strictEqual(interrupted.status, 1, interruption);
+    assert.match(interruption, /Injected EPERM writing the generation manifest/);
+    assert.match(interruption, /Restored \.planning\//);
+    assert.deepStrictEqual(snapshotTree(tmpDir), before, 'failed post-rename writes must roll back');
+
+    const migrated = runInstalled(entry, tmpDir, args);
+    assert.strictEqual(migrated.status, 0, migrated.stdout + migrated.stderr);
+    assert.ok(!fs.existsSync(legacy));
+    assert.strictEqual(fs.readFileSync(path.join(work, 'ROADMAP.md'), 'utf8'), roadmap);
+    assert.deepStrictEqual(fs.readFileSync(path.join(work, 'phases', '01-pilot', 'PLAN.md')), plan);
+    assert.ok(fs.existsSync(path.join(work, 'migration-receipt.json')));
+    assert.ok(fs.existsSync(path.join(work, 'generation-manifest.json')));
+    assert.match(fs.readFileSync(gitignore, 'utf8'), /^\.work\/\.local\/$/m);
+  });
+
   test('migration preflight preserves unowned legacy template bytes across retries', async () => {
     const legacy = path.join(tmpDir, '.planning');
     writeFile(path.join(legacy, 'config.json'), JSON.stringify({ initVersion: 'v1.1' }));

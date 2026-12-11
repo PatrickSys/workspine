@@ -1,12 +1,111 @@
 import { createHash } from 'crypto';
-import { lstatSync, readFileSync, readdirSync, renameSync } from 'fs';
-import { join, relative } from 'path';
+import { accessSync, chmodSync, closeSync, constants, lstatSync, openSync, readFileSync, readdirSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'fs';
+import { dirname, join, relative, sep } from 'path';
 import { writeFileAtomic } from './atomic-write.mjs';
 import { readManifest } from './manifest.mjs';
 import { LEGACY_SIGNATURE, resolveStateDir } from './state-dir.mjs';
 
 function normalizedRelative(root, filePath) {
   return relative(root, filePath).replace(/\\/g, '/');
+}
+
+function inspectTarget(root, path, directory) {
+  const stat = lstatSync(path, { throwIfNoEntry: false });
+  if (stat && (directory ? !stat.isDirectory() : !stat.isFile())) {
+    const required = directory ? 'a directory' : 'a regular file';
+    throw new Error(`Refusing migration: ${normalizedRelative(root, path)} must be ${required}. Move it aside and retry.`);
+  }
+  return stat;
+}
+
+function assertWritable(root, path, stat) {
+  try {
+    if (stat.isDirectory()) {
+      accessSync(path, constants.W_OK | constants.X_OK);
+    } else {
+      // Check the read-only attribute on Windows as well as effective access.
+      // Opening without truncation also checks ACLs that accessSync may miss.
+      if ((stat.mode & 0o222) === 0) throw new Error('read-only file');
+      closeSync(openSync(path, 'r+'));
+    }
+  } catch (error) {
+    throw new Error(`Refusing migration: ${normalizedRelative(root, path) || '.'} is not writable. Restore write permission and retry; nothing was moved.`, { cause: error });
+  }
+}
+
+// Paths inside the state root are inspected under .planning and restored at
+// the same relative locations under .work if initialization fails.
+export function prepareMigrationWrites({ root, legacyDir, workDir, targets }) {
+  const snapshots = new Map();
+  const checkedDirectories = new Set();
+  const checkDirectory = (path, stat) => {
+    if (checkedDirectories.has(path)) return;
+    assertWritable(root, path, stat);
+    checkedDirectories.add(path);
+  };
+  checkDirectory(root, lstatSync(root));
+
+  for (const { path, directory = false, replace = false, write = true, changesMode = false } of targets) {
+    const parts = relative(root, path).split(sep);
+    let parent = root;
+    let parentStat = lstatSync(root);
+    for (const [index, part] of parts.entries()) {
+      const current = join(parent, part);
+      const isTarget = index === parts.length - 1;
+      const isDirectory = !isTarget || directory;
+      const stat = parentStat && inspectTarget(root, current, isDirectory);
+      if (write && parentStat && (!stat || (isTarget && replace))) checkDirectory(parent, parentStat);
+      if (write && isTarget && stat && !isDirectory && !snapshots.has(current)) {
+        assertWritable(root, current, stat);
+        snapshots.set(current, { bytes: readFileSync(current), mode: stat.mode, changesMode });
+      } else if (write && !stat && !snapshots.has(current)) {
+        snapshots.set(current, { directory: isDirectory });
+      }
+      parent = current;
+      parentStat = stat;
+    }
+  }
+
+  const originalRoot = lstatSync(legacyDir);
+  return ({ receiptPath, receipt }) => {
+    const activeRoot = inspectTarget(root, workDir, true);
+    if (!activeRoot || activeRoot.dev !== originalRoot.dev || activeRoot.ino !== originalRoot.ino
+      || lstatSync(legacyDir, { throwIfNoEntry: false })) {
+      throw new Error('Migration rollback refused because the planning roots changed.');
+    }
+
+    for (const [originalPath, snapshot] of [...snapshots].reverse()) {
+      const parts = relative(root, originalPath).split(sep);
+      if (parts[0] === relative(root, legacyDir)) parts[0] = relative(root, workDir);
+      const path = join(root, ...parts);
+      if (path === receiptPath) continue;
+      let parent = root;
+      for (const part of parts.slice(0, -1)) {
+        parent = join(parent, part);
+        if (!inspectTarget(root, parent, true)) break;
+      }
+      const stat = inspectTarget(root, path, snapshot.directory);
+      if (snapshot.bytes) {
+        const restoreBytes = !stat || !readFileSync(path).equals(snapshot.bytes);
+        if (restoreBytes) writeFileSync(path, snapshot.bytes);
+        if ((restoreBytes || snapshot.changesMode) && stat?.mode !== snapshot.mode) chmodSync(path, snapshot.mode);
+      } else if (stat) {
+        if (snapshot.directory) rmdirSync(path);
+        else unlinkSync(path);
+      }
+    }
+    unlinkSync(receiptPath);
+    try {
+      renameSync(workDir, legacyDir);
+    } catch (error) {
+      writeFileAtomic(receiptPath, formatReceipt(receipt));
+      throw error;
+    }
+  };
+}
+
+function formatReceipt(receipt) {
+  return `${JSON.stringify(receipt, null, 2)}\n`;
 }
 
 function collectEntries(root, directory = root, entries = []) {
@@ -90,7 +189,7 @@ export function migrateLegacyState(root, {
 
   rename(state.legacyDir, state.dir);
   try {
-    writeReceipt(receiptPath, `${JSON.stringify(receipt, null, 2)}\n`);
+    writeReceipt(receiptPath, formatReceipt(receipt));
   } catch (error) {
     try {
       rename(state.dir, state.legacyDir);
