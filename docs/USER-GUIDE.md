@@ -402,7 +402,7 @@ including `lifecycle-preflight plan`. It also refuses
 `next decision record`, `next dogfood capture`, `next graph rebuild`, and changes made through `models` or `rigor`.
 It applies to the CLI and to the commands available in the generated helper. Read-only commands such as plain `next`,
 `decisions query`, `models show`, and `rigor show` stay available. Bootstrap and repair commands
-(`init`, `install`, `update`, `setup`) and the raw `file-op` utility used for pause and resume checkpoints are exempt.
+(`init`, `install`, `update`, `setup`) are exempt, and the `file-op` exemption applies only to the pause and resume checkpoint files.
 
 ### Continuity Commands
 

@@ -1,6 +1,7 @@
 import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync, unlinkSync, writeFileSync } from 'fs';
 import { dirname, isAbsolute, relative, resolve } from 'path';
 import { output, parseFlagValue } from './cli-utils.mjs';
+import { assertFreshCheckoutForWrite } from './control-map.mjs';
 import { resolveWorkspaceContext } from './workspace-root.mjs';
 
 class FileOpError extends Error {}
@@ -70,16 +71,34 @@ function getMissingBehavior(args) {
   return parsed.value;
 }
 
-function cmdCopy(cwd, args) {
+function assertFileOpTargetFresh({ workspaceRoot, planningDir, state }, target) {
+  // Legacy-only workspaces still have their checkpoints in the legacy directory.
+  const checkpointDir = state.legacyExists && !state.workExists ? state.legacyDir : planningDir;
+  const checkpointPath = relative(checkpointDir, target);
+  if (checkpointPath === '.continue-here.md' || checkpointPath === '.continue-here.bak') {
+    const directory = lstatSync(checkpointDir, { throwIfNoEntry: false });
+    if (!directory || directory.isDirectory()) return;
+  }
+
+  try {
+    assertFreshCheckoutForWrite({ workspaceRoot });
+  } catch (error) {
+    if (!error.risk) throw error;
+    fail(error.message);
+  }
+}
+
+function cmdCopy(context, args) {
   const [sourceArg, destinationArg, ...flags] = args;
   if (!sourceArg || !destinationArg) {
     fail('Usage: node .work/bin/gsdd.mjs file-op copy <source> <destination> [--missing <error|ok>]');
   }
 
   const missingBehavior = getMissingBehavior(flags);
-  const workspaceRoot = resolve(cwd);
-  const source = resolveWorkspacePath(cwd, sourceArg);
-  const destination = resolveWorkspacePath(cwd, destinationArg);
+  const { workspaceRoot } = context;
+  const source = resolveWorkspacePath(workspaceRoot, sourceArg);
+  const destination = resolveWorkspacePath(workspaceRoot, destinationArg);
+  assertFileOpTargetFresh(context, destination);
 
   if (!existsSync(source)) {
     if (missingBehavior === 'ok') {
@@ -110,15 +129,16 @@ function cmdCopy(cwd, args) {
   output({ operation: 'copy', source: sourceArg, destination: destinationArg, changed: true });
 }
 
-function cmdDelete(cwd, args) {
+function cmdDelete(context, args) {
   const [targetArg, ...flags] = args;
   if (!targetArg) {
     fail('Usage: node .work/bin/gsdd.mjs file-op delete <target> [--missing <error|ok>]');
   }
 
   const missingBehavior = getMissingBehavior(flags);
-  const workspaceRoot = resolve(cwd);
-  const target = resolveWorkspacePath(cwd, targetArg);
+  const { workspaceRoot } = context;
+  const target = resolveWorkspacePath(workspaceRoot, targetArg);
+  assertFileOpTargetFresh(context, target);
 
   if (!existsSync(target)) {
     if (missingBehavior === 'ok') {
@@ -137,7 +157,7 @@ function cmdDelete(cwd, args) {
   output({ operation: 'delete', target: targetArg, changed: true });
 }
 
-function cmdRegexSub(cwd, args) {
+function cmdRegexSub(context, args) {
   const [targetArg, pattern, replacement, ...flags] = args;
   if (!targetArg || pattern === undefined || replacement === undefined) {
     fail('Usage: node .work/bin/gsdd.mjs file-op regex-sub <target> <pattern> <replacement> [--flags <flags>] [--missing <error|ok>]');
@@ -149,8 +169,9 @@ function cmdRegexSub(cwd, args) {
   }
 
   const missingBehavior = getMissingBehavior(flags);
-  const workspaceRoot = resolve(cwd);
-  const target = resolveWorkspacePath(cwd, targetArg);
+  const { workspaceRoot } = context;
+  const target = resolveWorkspacePath(workspaceRoot, targetArg);
+  assertFileOpTargetFresh(context, target);
 
   if (!existsSync(target)) {
     if (missingBehavior === 'ok') {
@@ -193,7 +214,8 @@ function cmdRegexSub(cwd, args) {
 }
 
 export function cmdFileOp(...args) {
-  const { args: normalizedArgs, workspaceRoot, invalid, error } = resolveWorkspaceContext(args);
+  const context = resolveWorkspaceContext(args);
+  const { args: normalizedArgs, invalid, error } = context;
   if (invalid) {
     console.error(error);
     process.exitCode = 1;
@@ -204,13 +226,13 @@ export function cmdFileOp(...args) {
   try {
     switch (operation) {
       case 'copy':
-        cmdCopy(workspaceRoot, rest);
+        cmdCopy(context, rest);
         return;
       case 'delete':
-        cmdDelete(workspaceRoot, rest);
+        cmdDelete(context, rest);
         return;
       case 'regex-sub':
-        cmdRegexSub(workspaceRoot, rest);
+        cmdRegexSub(context, rest);
         return;
       default:
         fail('Usage: node .work/bin/gsdd.mjs file-op <copy|delete|regex-sub> ...');

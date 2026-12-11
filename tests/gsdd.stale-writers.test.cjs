@@ -15,7 +15,13 @@ const exempt = (reason, ...argv) => ({ classification: 'exempt', reason, argv })
 
 function commandCatalog({ promoteId, rejectId, invalidateId, planPath }) {
   const shared = {
-    'file-op': [exempt('Raw workspace utility used to rotate pause and resume checkpoints.', 'delete', '.work/.continue-here.md', '--missing', 'ok')],
+    'file-op': [
+      exempt('Rotates pause and resume checkpoints in the planning directory.', 'delete', '.work/.continue-here.md', '--missing', 'ok'),
+      guarded('copy', '.work/state.json', '.work/ROADMAP.md'),
+      guarded('regex-sub', '.work/ROADMAP.md', '.', 'x'),
+      guarded('delete', '.work/ROADMAP.md'),
+      guarded('copy', '.work/state.json', 'other/.continue-here.bak'),
+    ],
     'git-identity': [readOnly('check')],
     'lifecycle-preflight': [guarded('plan', '1', '--json'), readOnly('progress', '--json')],
     'lifecycle-transition': [guarded('plan', '--plan', planPath, '--authority', 'workflow', '--json')],
@@ -225,6 +231,28 @@ test('stale writer catalog covers public and generated helper commands', async (
         }
       }
       assert.equal(failures.length, 0, failures.join('\n'));
+
+      const checkpoint = 'Pause checkpoint\n';
+      fs.writeFileSync(path.join(work, '.continue-here.md'), checkpoint);
+      const backup = path.join(work, '.continue-here.bak');
+      for (const args of [
+        ['copy', '.work/.continue-here.md', '.work/.continue-here.bak'],
+        ['delete', '.work/.continue-here.md'],
+      ]) {
+        const child = spawnSync(process.execPath, [helperPath, 'file-op', ...args], { cwd: root, encoding: 'utf8' });
+        assert.ifError(child.error);
+        assert.equal(child.status, 0, child.stderr || child.stdout);
+      }
+      assert.equal(fs.readFileSync(backup, 'utf8'), checkpoint);
+      assert.equal(fs.existsSync(path.join(work, '.continue-here.md')), false);
+
+      const removeBackup = spawnSync(process.execPath, [helperPath, 'file-op', 'delete', '.work/.continue-here.bak', '--missing', 'ok'], {
+        cwd: root,
+        encoding: 'utf8',
+      });
+      assert.ifError(removeBackup.error);
+      assert.equal(removeBackup.status, 0, removeBackup.stderr || removeBackup.stdout);
+      assert.equal(fs.existsSync(backup), false);
     });
   });
 });
