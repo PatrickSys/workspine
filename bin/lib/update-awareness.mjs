@@ -1,7 +1,7 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync } from 'fs';
 import { relative, resolve, join } from 'path';
 import { resolveWorkspaceContext } from './workspace-root.mjs';
-import { findStaleCheckoutRisk } from './control-map.mjs';
+import { checkStaleCheckout } from './control-map.mjs';
 import { assertStateAuthority } from './state-dir.mjs';
 import { createAtomicFileWriter, writeFileAtomic } from './atomic-write.mjs';
 
@@ -75,7 +75,7 @@ function cacheRecord(now, status, latestVersion, error = null) {
   return { schema: CACHE_SCHEMA, checkedAt: new Date(now).toISOString(), status, latestVersion, error };
 }
 
-function cachePaths(planningDir, atomic) {
+function cachePaths(planningDir, atomic, { createLocalDir = true } = {}) {
   if (!planningDir) return null;
   let planningStat;
   try { planningStat = (atomic.lstatSync || lstatSync)(planningDir); } catch { return null; }
@@ -86,7 +86,7 @@ function cachePaths(planningDir, atomic) {
   let localStat;
   try { localStat = (atomic.lstatSync || lstatSync)(localDir); }
   catch (error) {
-    if (error?.code !== 'ENOENT') return null;
+    if (!createLocalDir || error?.code !== 'ENOENT') return null;
     try { (atomic.mkdirSync || mkdirSync)(localDir, { recursive: true }); localStat = (atomic.lstatSync || lstatSync)(localDir); }
     catch { return null; }
   }
@@ -214,11 +214,10 @@ async function readBoundedBody(response, deadline, clock = monotonicNow) {
   return { bytes: null, error: 'invalid' };
 }
 
-async function fetchMetadata(fetchImpl) {
+async function fetchMetadata(fetchImpl, deadline) {
   if (typeof fetchImpl !== 'function') return { status: 'unavailable', latestVersion: null, error: 'network' };
   const controller = new AbortController();
   const clock = monotonicNow;
-  const deadline = clock() + REQUEST_TIMEOUT_MS;
   try {
     const fetched = await raceUntil(() => fetchImpl(UPDATE_ENDPOINT, {
       method: 'GET',
@@ -270,13 +269,17 @@ export async function maybeShowUpdateNotice({ cwd = process.cwd(), command, args
   try { context = resolveWorkspaceContext(args, { cwd, env }); } catch { return { args: forwardedArgs, checked: false }; }
   if (context.invalid) return { args: forwardedArgs, checked: false };
   try { assertStateAuthority(context.state); } catch { return { args: forwardedArgs, checked: false }; }
-  if (findStaleCheckoutRisk(context)) return { args: forwardedArgs, checked: false };
+  const existingPaths = cachePaths(context.planningDir, atomic, { createLocalDir: false });
+  const currentTime = new Date(now()).getTime();
+  const previous = existingPaths ? readCache(existingPaths.cachePath, atomic) : null;
+  if (cacheIsFresh(previous, currentTime)) return { args: forwardedArgs, checked: false, cache: previous };
+
+  const deadline = monotonicNow() + REQUEST_TIMEOUT_MS;
+  const { risk, timedOut } = checkStaleCheckout(context, { timeoutMs: Math.floor(deadline - monotonicNow()) });
+  if (risk || timedOut) return { args: forwardedArgs, checked: false };
   const paths = cachePaths(context.planningDir, atomic);
   if (!paths) return { args: forwardedArgs, checked: false };
-  const currentTime = new Date(now()).getTime();
-  const previous = readCache(paths.cachePath, atomic);
-  if (cacheIsFresh(previous, currentTime)) return { args: forwardedArgs, checked: false, cache: previous };
-  const result = await fetchMetadata(fetchImpl);
+  const result = await fetchMetadata(fetchImpl, deadline);
   const record = cacheRecord(currentTime, result.status, result.latestVersion, result.error);
   try { resolveWriter(atomic)(paths.cachePath, `${JSON.stringify(record)}\n`); } catch { /* cache failure is deliberately nonblocking and retriable */ }
   if (result.status === 'available' && compareVersions(result.latestVersion, packageVersion) > 0) output(NOTICE_TEXT.replace('{latestVersion}', result.latestVersion).replace('{packageVersion}', packageVersion));

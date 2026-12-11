@@ -46,18 +46,19 @@ const AUTHORITY_ORDER = Object.freeze([
   'vendor_session_forensics',
 ]);
 
-function runGit(cwd, args) {
+function runGit(cwd, args, timeout = 10000) {
   const command = `git ${args.join(' ')}`;
   try {
     const result = spawnSync('git', args, {
       cwd,
       encoding: 'utf-8',
       maxBuffer: 1024 * 1024 * 4,
-      timeout: 10000,
+      timeout,
     });
     const errorMessage = result.error ? result.error.message : '';
     return {
       ok: result.status === 0 && !result.error,
+      timedOut: result.error?.code === 'ETIMEDOUT',
       status: result.status ?? (result.error ? -1 : null),
       stdout: String(result.stdout || '').trimEnd(),
       stderr: String(result.stderr || errorMessage || '').trimEnd(),
@@ -66,6 +67,7 @@ function runGit(cwd, args) {
   } catch (error) {
     return {
       ok: false,
+      timedOut: error.code === 'ETIMEDOUT',
       status: -1,
       stdout: '',
       stderr: error.message,
@@ -908,17 +910,24 @@ export function buildControlMap({
   };
 }
 
-export function findStaleCheckoutRisk({ workspaceRoot = process.cwd(), controlMapReport = null }) {
+export function checkStaleCheckout({ workspaceRoot = process.cwd(), controlMapReport = null }, { timeoutMs } = {}) {
   if (controlMapReport) {
-    return controlMapReport.risks.find((risk) => risk.code === 'canonical_dirty_behind_upstream') || null;
+    const risk = controlMapReport.risks.find((risk) => risk.code === 'canonical_dirty_behind_upstream') || null;
+    return { risk, timedOut: false };
   }
+  if (timeoutMs < 1) return { risk: null, timedOut: true };
   // The write gate only needs tracked edits and divergence in this checkout.
-  if (!mayHaveGitMetadata(workspaceRoot)) return null;
-  const status = runGit(workspaceRoot, ['--no-optional-locks', 'status', '--porcelain', '--branch', '--ahead-behind', '--untracked-files=no']);
-  if (!status.ok) return null;
+  if (!mayHaveGitMetadata(workspaceRoot)) return { risk: null, timedOut: false };
+  const status = runGit(workspaceRoot, ['--no-optional-locks', 'status', '--porcelain', '--branch', '--ahead-behind', '--untracked-files=no'], timeoutMs);
+  if (!status.ok) return { risk: null, timedOut: status.timedOut };
   const { branch_line: branchLine, tracked } = parseStatusBuckets(status.stdout);
   const branch = branchLine?.split('...')[0] ?? null;
-  return buildStaleCheckoutRisk(branch, parseAheadBehind(branchLine), tracked.length);
+  const risk = buildStaleCheckoutRisk(branch, parseAheadBehind(branchLine), tracked.length);
+  return { risk, timedOut: false };
+}
+
+export function findStaleCheckoutRisk(context) {
+  return checkStaleCheckout(context).risk;
 }
 
 export function assertFreshCheckoutForWrite(context) {
