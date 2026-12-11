@@ -1,7 +1,7 @@
 import { existsSync, lstatSync, readFileSync, realpathSync, readdirSync, statSync } from 'fs';
 import { dirname, join, isAbsolute, relative, resolve, sep } from 'path';
 import { writeFileAtomic } from './atomic-write.mjs';
-import { chmodSync, cpSync, createMigrationWriteJournal, listMigrationRecoveryDirectories, mkdirSync, unlinkSync, writeFileSync } from './migration-writes.mjs';
+import { chmodSync, cpSync, createMigrationWriteJournal, listMigrationRecoveryDirectories, migrationRecoveryListingError, mkdirSync, unlinkSync, writeFileSync } from './migration-writes.mjs';
 import {
   buildPlanningCliHelperEntries,
   getDelegateContent,
@@ -263,11 +263,13 @@ export function preflightLocalUpdateRepair(ctx) {
   }
 }
 
-function warnRetainedMigrationRecovery(root) {
+function checkMigrationRecovery(root) {
   const directories = listMigrationRecoveryDirectories(root);
+  if (directories === null) return `${migrationRecoveryListingError(root)} No files were written.`;
   if (directories.length > 0) {
     console.error(`WARNING: Retained migration recovery directories: ${directories.join(', ')}. Run \`npx -y workspine health\` for details.`);
   }
+  return null;
 }
 
 export function createCmdInit(ctx) {
@@ -333,7 +335,12 @@ export function createCmdInit(ctx) {
       return;
     }
 
-    warnRetainedMigrationRecovery(initCtx.cwd);
+    const recoveryError = checkMigrationRecovery(initCtx.cwd);
+    if (recoveryError) {
+      console.error(`ERROR: ${recoveryError}`);
+      process.exitCode = 1;
+      return;
+    }
     let state = resolveStateDir(initCtx.cwd);
     const promptApi = ctx.initPromptApi || createInitPromptApi();
     let interactiveSession;
@@ -589,10 +596,9 @@ export function createCmdUpdate(ctx) {
       process.exitCode = 1;
       return;
     }
-    warnRetainedMigrationRecovery(ctx.cwd);
-    const gate = stateAuthorityGate(resolveStateDir(ctx.cwd));
-    if (!gate.allowed) {
-      console.error(`ERROR: ${gate.message}`);
+    const refusal = checkMigrationRecovery(ctx.cwd) ?? stateAuthorityGate(resolveStateDir(ctx.cwd)).message;
+    if (refusal) {
+      console.error(`ERROR: ${refusal}`);
       printRepoUpdateBoundary(ctx, { failed: true });
       process.exitCode = 1;
       return;

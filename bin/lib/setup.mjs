@@ -8,7 +8,7 @@ import { parseFlagValue } from './cli-utils.mjs';
 import { GLOBAL_AGENT_OPTIONS, validateCommandShape } from './init-runtime.mjs';
 import { resolveStateDir, stateAuthorityGate } from './state-dir.mjs';
 import { hasUnfinishedMigration } from './state-migration.mjs';
-import { listMigrationRecoveryDirectories } from './migration-writes.mjs';
+import { listMigrationRecoveryDirectories, migrationRecoveryListingError } from './migration-writes.mjs';
 import { buildDefaultConfig } from './config.mjs';
 
 const PROJECT_AGENTS = new Set(['claude', 'opencode', 'codex', 'generic']);
@@ -159,8 +159,13 @@ export function createCmdSetup(ctx) {
     if (rootInfo.invalid) return fail(rootInfo.error);
     const root = rootInfo.root;
     const state = resolveStateDir(root);
-    if (hasUnfinishedMigration(state.dir) || listMigrationRecoveryDirectories(root).length > 0) {
-      return fail('A previous migration to .work/ did not finish or has retained recovery files. No files were written. Run `npx -y workspine health` to inspect the state before retrying.');
+    const unfinishedMigration = hasUnfinishedMigration(state.dir);
+    const recoveryDirectories = unfinishedMigration ? [] : listMigrationRecoveryDirectories(root);
+    if (unfinishedMigration || recoveryDirectories === null || recoveryDirectories.length > 0) {
+      const reason = recoveryDirectories === null
+        ? migrationRecoveryListingError(root)
+        : 'A previous migration to .work/ did not finish or has retained recovery files.';
+      return fail(`${reason} No files were written. Run \`npx -y workspine health\` to inspect the state before retrying.`);
     }
     if (state.status === 'current') {
       console.log(`Workspine state already exists at ${root}. No files were written. Run \`npx -y workspine update\` to refresh generated surfaces or \`npx -y workspine health\` to inspect it.`);

@@ -27,7 +27,7 @@ import {
 import { resolveWorkspaceContext } from './workspace-root.mjs';
 import { stateAuthorityGate } from './state-dir.mjs';
 import { hasUnfinishedMigration } from './state-migration.mjs';
-import { listMigrationRecoveryDirectories } from './migration-writes.mjs';
+import { listMigrationRecoveryDirectories, migrationRecoveryListingError } from './migration-writes.mjs';
 import { WORKFLOW_ID_PREFIX } from './workflows.mjs';
 
 function statePath(stateDirName, relativePath = '') {
@@ -41,7 +41,8 @@ function describeRecoveryDirectory(root, directory) {
     if (!lstatSync(notePath).isFile()) throw new Error('Invalid recovery note');
     const { firstError, files } = JSON.parse(readFileSync(notePath, 'utf8'));
     if (typeof firstError !== 'string' || !Array.isArray(files)
-      || !files.every((entry) => typeof entry?.original === 'string' && typeof entry?.backup === 'string')) {
+      || !files.every((entry) => typeof entry?.original === 'string' && entry.original.length > 0
+        && typeof entry.backup === 'string' && entry.backup.length > 0)) {
       throw new Error('Invalid recovery note');
     }
     const kept = files.map(({ original, backup }) => `${original} in ${directory}/${backup}`);
@@ -64,10 +65,16 @@ function describeRecoveryDirectory(root, directory) {
 }
 
 function migrationRecoveryWarnings(root, planningDir, stateDirName) {
-  const warnings = listMigrationRecoveryDirectories(root).map((directory) => ({
-    id: 'W13', severity: 'WARN', message: describeRecoveryDirectory(root, directory),
-    fix: `Preserve ${directory}/ and review its backups before retrying setup.`,
-  }));
+  const directories = listMigrationRecoveryDirectories(root);
+  const warnings = directories === null
+    ? [{
+      id: 'W13', severity: 'WARN', message: migrationRecoveryListingError(root),
+      fix: 'Ensure the workspace root can be listed before retrying setup.',
+    }]
+    : directories.map((directory) => ({
+      id: 'W13', severity: 'WARN', message: describeRecoveryDirectory(root, directory),
+      fix: `Preserve ${directory}/ and review its backups before retrying setup.`,
+    }));
   if (hasUnfinishedMigration(planningDir)) {
     warnings.unshift({
       id: 'W13', severity: 'WARN', message: `${statePath(stateDirName, 'migration-receipt.json')} is pending or could not be verified as complete.`,

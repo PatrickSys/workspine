@@ -11,13 +11,18 @@ export function listMigrationRecoveryDirectories(root) {
   try {
     entries = fs.readdirSync(root, { withFileTypes: true });
   } catch (error) {
-    if (['EACCES', 'EPERM', 'ENOENT'].includes(error?.code)) return [];
+    if (error?.code === 'ENOENT') return [];
+    if (error?.code === 'EACCES' || error?.code === 'EPERM') return null;
     throw error;
   }
   return entries
     .filter((entry) => entry.isDirectory() && entry.name.startsWith(RECOVERY_PREFIX))
     .map((entry) => entry.name)
     .sort();
+}
+
+export function migrationRecoveryListingError(root) {
+  return `The workspace root could not be listed (${root}). Recovery folders could not be checked.`;
 }
 
 // Outside migration, these operations have their ordinary filesystem behavior.

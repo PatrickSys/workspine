@@ -5,7 +5,7 @@
  * they do not create a second state or question store.
  */
 
-const { test, describe, beforeEach, afterEach } = require('node:test');
+const { test, describe, beforeEach } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
@@ -16,13 +16,19 @@ const { cleanup, createTempProject, runCliAsMain } = require('./gsdd.helpers.cjs
 
 let tmpDir;
 
-beforeEach(() => {
-  tmpDir = createTempProject();
+beforeEach((t) => {
+  const fixtureRoot = createTempProject();
+  tmpDir = path.join(fixtureRoot, 'workspace');
+  const previousCeiling = process.env.GIT_CEILING_DIRECTORIES;
+  process.env.GIT_CEILING_DIRECTORIES = fixtureRoot;
+  t.after(() => {
+    if (previousCeiling === undefined) delete process.env.GIT_CEILING_DIRECTORIES;
+    else process.env.GIT_CEILING_DIRECTORIES = previousCeiling;
+    cleanup(fixtureRoot);
+  });
   fs.mkdirSync(path.join(tmpDir, '.work'), { recursive: true });
   fs.writeFileSync(path.join(tmpDir, '.work', 'config.json'), '{}\n');
 });
-
-afterEach(() => cleanup(tmpDir));
 
 function write(relativePath, content) {
   const target = path.join(tmpDir, relativePath);
@@ -403,6 +409,7 @@ describe('Brownfield branch agreement', () => {
   });
 
   test('keeps non-Git workspaces supported and does not infer branch disagreement', async () => {
+    git(['init', '-b', 'other'], path.dirname(tmpDir));
     write(changePath, brownfieldChange('active', 'master'));
     const result = await preflight('execute', 'brownfield-change');
     assert.equal(result.allowed, true);
@@ -578,6 +585,7 @@ describe('Brownfield branch agreement', () => {
   });
 
   test('non-Git execute reports its unverified surface without inventing a mismatch blocker', async () => {
+    git(['init', '-b', 'other'], path.dirname(tmpDir));
     write(changePath, brownfieldChange('active', 'master'));
     write('.work/state.json', JSON.stringify({ current_state: 'plan' }));
     for (const [target, authority, extra] of [
