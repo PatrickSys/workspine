@@ -3,8 +3,9 @@
 // IMPORTANT: No module-scope process.cwd() — ESM caching means sub-modules
 // evaluate once, so CWD must be computed inside function bodies.
 
-import { existsSync, lstatSync, readFileSync, readdirSync } from 'fs';
-import { join, relative } from 'path';
+import { createHash } from 'crypto';
+import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from 'fs';
+import { isAbsolute, join, relative, resolve, sep } from 'path';
 import { readManifest, detectModifications } from './manifest.mjs';
 import { output } from './cli-utils.mjs';
 import { runTruthChecks, TRUTH_CHECK_IDS } from './health-truth.mjs';
@@ -26,12 +27,33 @@ import {
 } from './init-flow.mjs';
 import { resolveWorkspaceContext } from './workspace-root.mjs';
 import { stateAuthorityGate } from './state-dir.mjs';
-import { hasUnfinishedMigration } from './state-migration.mjs';
+import { findPendingMigrationRecord } from './state-migration.mjs';
 import { listMigrationRecoveryDirectories, migrationRecoveryListingError } from './migration-writes.mjs';
 import { WORKFLOW_ID_PREFIX } from './workflows.mjs';
 
 function statePath(stateDirName, relativePath = '') {
   return relativePath ? `${stateDirName}/${relativePath}` : stateDirName;
+}
+
+function isStrictlyInside(directory, target) {
+  const delta = relative(directory, target);
+  return delta !== '' && delta !== '..' && !delta.startsWith(`..${sep}`) && !isAbsolute(delta);
+}
+
+function recoveryBackupStatus(recoveryPath, { backup, size, sha256 }) {
+  const backupPath = resolve(recoveryPath, backup);
+  if (isAbsolute(backup) || !isStrictlyInside(recoveryPath, backupPath)) return 'does not match';
+  try {
+    const stat = lstatSync(backupPath);
+    if (!stat.isFile() || stat.size !== size) return 'does not match';
+    const realBackup = realpathSync(backupPath);
+    if (!isStrictlyInside(realpathSync(recoveryPath), realBackup)) return 'does not match';
+    const bytes = readFileSync(realBackup);
+    if (bytes.length !== size || createHash('sha256').update(bytes).digest('hex') !== sha256) return 'does not match';
+    return 'kept';
+  } catch (error) {
+    return error?.code === 'ENOENT' ? 'missing' : 'does not match';
+  }
 }
 
 function describeRecoveryDirectory(root, directory) {
@@ -45,26 +67,27 @@ function describeRecoveryDirectory(root, directory) {
         && typeof entry.backup === 'string' && entry.backup.length > 0)) {
       throw new Error('Invalid recovery note');
     }
-    const kept = files.map(({ original, backup }) => `${original} in ${directory}/${backup}`);
-    return `Migration recovery directory ${directory}/. First error: ${firstError}. Files kept: ${kept.join(', ') || 'none listed'}.`;
+    const backups = files.map((entry) => `${entry.original} in ${directory}/${entry.backup} (${recoveryBackupStatus(recoveryPath, entry)})`);
+    return `Migration recovery directory ${directory}/. First error: ${firstError}. Backup files: ${backups.join(', ') || 'none listed'}.`;
   } catch {
     const filesPath = join(recoveryPath, 'files');
-    let kept = 'unknown';
+    let found = 'unknown';
     try {
       if (lstatSync(filesPath, { throwIfNoEntry: false })?.isDirectory()) {
         const files = readdirSync(filesPath, { recursive: true, withFileTypes: true });
-        kept = files.filter((entry) => entry.isFile())
+        found = files.filter((entry) => entry.isFile())
           .map((entry) => relative(root, join(entry.parentPath, entry.name)).replace(/\\/g, '/'))
           .sort().join(', ') || 'none found';
       }
     } catch {
       // The directory is still evidence even if the backup inventory is unreadable.
     }
-    return `Migration recovery directory ${directory}/. recovery.json unavailable. Files kept: ${kept}.`;
+    return `Migration recovery directory ${directory}/. recovery.json unavailable. Backup files found (unverified): ${found}.`;
   }
 }
 
-function migrationRecoveryWarnings(root, planningDir, stateDirName) {
+function migrationRecoveryWarnings(state) {
+  const { root } = state;
   const directories = listMigrationRecoveryDirectories(root);
   const warnings = directories === null
     ? [{
@@ -75,9 +98,10 @@ function migrationRecoveryWarnings(root, planningDir, stateDirName) {
       id: 'W13', severity: 'WARN', message: describeRecoveryDirectory(root, directory),
       fix: `Preserve ${directory}/ and review its backups before retrying setup.`,
     }));
-  if (hasUnfinishedMigration(planningDir)) {
+  const pendingRecord = findPendingMigrationRecord(state);
+  if (pendingRecord) {
     warnings.unshift({
-      id: 'W13', severity: 'WARN', message: `${statePath(stateDirName, 'migration-receipt.json')} is pending or could not be verified as complete.`,
+      id: 'W13', severity: 'WARN', message: `${pendingRecord} is pending or could not be verified as complete.`,
       fix: 'Inspect the migration receipt and preserve the workspace state before retrying setup.',
     });
   }
@@ -157,7 +181,7 @@ export function buildHealthReport(ctx, healthArgs = []) {
       };
     }
 
-    const warnings = migrationRecoveryWarnings(workspaceRoot, planningDir, stateDirName);
+    const warnings = migrationRecoveryWarnings(state);
     const authorityGate = stateAuthorityGate(state);
     if (!authorityGate.allowed) {
       return {

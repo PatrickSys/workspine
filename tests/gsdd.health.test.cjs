@@ -225,6 +225,28 @@ describe('Health — pre-init guard', () => {
     assert.doesNotMatch(warning.message, /undefined/);
   });
 
+  test('health refuses to verify backup paths outside the recovery directory', async () => {
+    const directory = '.workspine-recovery-paths';
+    const outside = path.join(tmpDir, 'outside');
+    const contents = 'legacy config';
+    const size = Buffer.byteLength(contents);
+    const sha256 = createHash('sha256').update(contents).digest('hex');
+    writeFile('outside/config.json', contents);
+    fs.mkdirSync(path.join(tmpDir, directory));
+    fs.symlinkSync(outside, path.join(tmpDir, directory, 'linked'), 'junction');
+    const files = [
+      { original: 'traversal', backup: '../outside/config.json', size, sha256 },
+      { original: 'link', backup: 'linked/config.json', size, sha256 },
+    ];
+    writeFile(`${directory}/recovery.json`, JSON.stringify({ firstError: 'err', files }));
+
+    const result = await runCliAsMain(tmpDir, ['health', '--json']);
+    const warning = JSON.parse(result.stdout).warnings.find(({ id }) => id === 'W13');
+    for (const { original, backup } of files) {
+      assert.ok(warning.message.includes(`${original} in ${directory}/${backup} (does not match)`), warning.message);
+    }
+  });
+
   test('health lists backup files when a recovery note contains empty paths', async () => {
     const directory = '.workspine-recovery-empty-paths';
     const backup = `${directory}/files/.work/config.json`;
