@@ -315,6 +315,54 @@ describe('gsdd setup facade', () => {
     }
   });
 
+  test('migration keeps a brief that is already the destination file', async (t) => {
+    const briefContent = '# Original brief\n';
+    const init = ['init', '--auto', '--tools', 'agents'];
+
+    for (const scenario of ['relative', 'absolute', 'plain-init']) {
+      const root = path.join(tmpDir, scenario);
+      const legacy = path.join(root, '.planning');
+      const work = path.join(root, '.work');
+      const migrate = scenario !== 'plain-init';
+      const brief = path.join(root, 'brief.md');
+      const destination = path.join(migrate ? legacy : work, 'PROJECT_BRIEF.md');
+      writeFile(brief, briefContent);
+
+      if (migrate) {
+        writeFile(path.join(legacy, 'config.json'), JSON.stringify({ initVersion: 'v1.1' }));
+        writeFile(path.join(legacy, 'consumer.bin'), Buffer.from([0, 1, 13, 10, 255]));
+      } else {
+        const initialized = await runCliAsMain(root, init);
+        assert.strictEqual(initialized.exitCode, 0, initialized.output);
+        fs.rmSync(destination, { force: true });
+      }
+
+      try {
+        fs.linkSync(brief, destination);
+      } catch (error) {
+        if (!['EPERM', 'ENOTSUP', 'EXDEV'].includes(error.code)) throw error;
+        t.skip(`Test filesystem cannot create hard links (${error.code})`);
+        return;
+      }
+
+      const args = migrate ? ['init', '--migrate', '--auto', '--tools', 'agents'] : init;
+      const result = await runCliAsMain(root, [...args, '--brief', scenario === 'absolute' ? brief : 'brief.md']);
+      assert.strictEqual(result.exitCode, 0, result.output);
+      assert.match(result.output, /same file; not copied/);
+      assert.strictEqual(fs.readFileSync(brief, 'utf8'), briefContent);
+      assert.strictEqual(fs.readFileSync(path.join(work, 'PROJECT_BRIEF.md'), 'utf8'), briefContent);
+
+      if (migrate) {
+        assert.ok(!fs.existsSync(legacy));
+        assert.ok(fs.existsSync(path.join(work, 'migration-receipt.json')));
+        assert.ok(fs.existsSync(path.join(work, 'generation-manifest.json')));
+        const setup = await runCliAsMain(root, ['setup', '--yes']);
+        assert.strictEqual(setup.exitCode, 0, setup.output);
+        assert.match(setup.output, /state already exists/);
+      }
+    }
+  });
+
   test('setup refuses to report success after an unfinished migration', async () => {
     const receipt = {
       schema_version: 1,
