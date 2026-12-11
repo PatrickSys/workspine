@@ -269,11 +269,12 @@ export function preflightLocalUpdateRepair(ctx) {
   }
 }
 
-function checkMigrationRecovery(state, recovery) {
-  if (recovery.pending) return MIGRATION_RECOVERY_REFUSAL;
+function checkMigrationRecovery(state, recovery, wantsMigration = false) {
+  if (recovery.pending && !(wantsMigration && recovery.retryMarker)) return MIGRATION_RECOVERY_REFUSAL;
   const directories = listMigrationRecoveryDirectories(state.root);
   if (directories === null) return `${migrationRecoveryListingError(state.root)} No files were written.`;
   if (directories.length > 0) {
+    if (recovery.pending) return MIGRATION_RECOVERY_REFUSAL;
     console.error(`WARNING: Retained migration recovery directories: ${directories.join(', ')}. Run \`npx -y workspine health\` for details.`);
   }
   return null;
@@ -344,7 +345,7 @@ export function createCmdInit(ctx) {
 
     let state = resolveStateDir(initCtx.cwd);
     const recovery = inspectMigrationRecovery(state);
-    const recoveryError = checkMigrationRecovery(state, recovery);
+    const recoveryError = checkMigrationRecovery(state, recovery, wantsMigration);
     if (recoveryError) {
       console.error(`ERROR: ${recoveryError}`);
       process.exitCode = 1;
@@ -396,7 +397,7 @@ export function createCmdInit(ctx) {
         validateMigrationDestinations({ ...legacyCtx, briefSource });
         migrationWrites = createMigrationWriteJournal(initCtx.cwd, writeFileAtomic);
         migrationWrites.preflight();
-        migration = migrateLegacyState(initCtx.cwd);
+        migration = migrateLegacyState(initCtx.cwd, { retryMarker: recovery.retryMarker });
       } catch (error) {
         console.error(`ERROR: Legacy state migration failed: ${String(error?.message ?? error)}`);
         process.exitCode = 1;
