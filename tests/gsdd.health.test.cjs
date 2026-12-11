@@ -7,6 +7,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 const { createHash } = require('node:crypto');
+const { syncBuiltinESMExports } = require('node:module');
 
 const { createTempProject, loadGsdd, runCliAsMain, cleanup, withEnv } = require('./gsdd.helpers.cjs');
 
@@ -194,6 +195,65 @@ describe('Health — pre-init guard', () => {
       assert.ok(output.includes(`${missingNote}/files/.work/config.json`));
     }
     assert.deepStrictEqual(snapshotTree(tmpDir), before);
+  });
+
+  test('health lists backup files when a recovery note contains an invalid entry', async () => {
+    const directory = '.workspine-recovery-invalid-note';
+    const backup = `${directory}/files/.work/config.json`;
+    writeFile(`${directory}/recovery.json`, JSON.stringify({ firstError: 'err', files: [{}] }));
+    writeFile(backup, 'legacy config');
+
+    const result = await runCliAsMain(tmpDir, ['health', '--json']);
+    assert.strictEqual(result.exitCode, 1, result.output);
+    const warning = JSON.parse(result.stdout).warnings.find(({ id }) => id === 'W13');
+    assert.match(warning.message, /recovery\.json unavailable/);
+    assert.ok(warning.message.includes(backup));
+    assert.doesNotMatch(warning.message, /undefined/);
+  });
+
+  test('health continues past an inaccessible recovery directory listing and propagates unexpected errors', async (t) => {
+    const readdirSync = fs.readdirSync;
+    let listingError;
+    t.mock.method(fs, 'readdirSync', (directory, ...args) => {
+      if (directory === tmpDir) throw listingError;
+      return readdirSync(directory, ...args);
+    });
+    t.after(() => {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+    });
+    syncBuiltinESMExports();
+
+    for (const code of ['EACCES', 'EPERM', 'ENOENT']) {
+      listingError = Object.assign(new Error('Cannot list workspace root'), { code });
+      const result = await runCliAsMain(tmpDir, ['health', '--json']);
+      assert.strictEqual(result.exitCode, 1, result.output);
+      const report = JSON.parse(result.stdout);
+      assert.strictEqual(report.errors[0].message, '.work/config.json missing');
+      assert.deepStrictEqual(report.warnings, []);
+    }
+
+    listingError = Object.assign(new Error('Unexpected directory listing error'), { code: 'EIO' });
+    await assert.rejects(runCliAsMain(tmpDir, ['health', '--json']), { code: 'EIO' });
+  });
+
+  test('health reports retained recovery files when split-root state is refused', async () => {
+    fs.mkdirSync(path.join(tmpDir, '.planning'));
+    fs.mkdirSync(path.join(tmpDir, '.work'));
+    const backup = '.workspine-recovery-split-root/files/.work/config.json';
+    writeFile(backup, 'legacy config');
+
+    const human = await runCliAsMain(tmpDir, ['health']);
+    assert.strictEqual(human.exitCode, 1, human.output);
+    assert.match(human.output, /Refusing split-root state/);
+    assert.ok(human.stdout.includes(backup));
+
+    const json = await runCliAsMain(tmpDir, ['health', '--json']);
+    assert.strictEqual(json.exitCode, 1, json.output);
+    const report = JSON.parse(json.stdout);
+    assert.strictEqual(report.status, 'broken');
+    assert.match(report.errors[0].message, /Refusing split-root state/);
+    assert.ok(report.warnings.some(({ id, message }) => id === 'W13' && message.includes(backup)));
   });
 
   test('no .planning/ → pre-init error with exit code 1', async () => {

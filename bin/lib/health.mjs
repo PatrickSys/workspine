@@ -40,7 +40,10 @@ function describeRecoveryDirectory(root, directory) {
     const notePath = join(recoveryPath, 'recovery.json');
     if (!lstatSync(notePath).isFile()) throw new Error('Invalid recovery note');
     const { firstError, files } = JSON.parse(readFileSync(notePath, 'utf8'));
-    if (typeof firstError !== 'string' || !Array.isArray(files)) throw new Error('Invalid recovery note');
+    if (typeof firstError !== 'string' || !Array.isArray(files)
+      || !files.every((entry) => typeof entry?.original === 'string' && typeof entry?.backup === 'string')) {
+      throw new Error('Invalid recovery note');
+    }
     const kept = files.map(({ original, backup }) => `${original} in ${directory}/${backup}`);
     return `Migration recovery directory ${directory}/. First error: ${firstError}. Files kept: ${kept.join(', ') || 'none listed'}.`;
   } catch {
