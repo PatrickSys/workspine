@@ -1,9 +1,10 @@
 import { createHash, randomUUID } from 'crypto';
-import { lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'fs';
+import { lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'fs';
 import { hostname } from 'os';
-import { join, relative } from 'path';
+import { basename, isAbsolute, join, relative, resolve, sep } from 'path';
 import { isDeepStrictEqual } from 'util';
 import { writeFileAtomic } from './atomic-write.mjs';
+import { parseFlagValue } from './cli-utils.mjs';
 import { readManifest } from './manifest.mjs';
 import { listMigrationRecoveryDirectories } from './migration-writes.mjs';
 import { LEGACY_SIGNATURE, resolveStateDir } from './state-dir.mjs';
@@ -12,6 +13,7 @@ const RECEIPT_NAME = 'migration-receipt.json';
 export const PENDING_RECORD_NAME = '.workspine-migration-pending.json';
 const PENDING_RECORD_FILE = 'record.json';
 const OWNER_TOKEN = /^owner-([a-f0-9]{64})-([1-9]\d*)-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const MIGRATION_CLI_NAMES = new Set(['gsdd.mjs', 'workspine', 'gsdd', 'gsdd-cli']);
 const HISTORICAL_WORK_LAUNCHER_HASHES = new Set([
   '593d878eb2808dd318abccc67d0efef5b90addfc29a7a03f8114d1a1101a9fcf', // Published v0.36.0
   'a05350f46b25837a6f41d0e3874c045fe0bd468c0ca34cc95ba47848be97fa48', // In-tree launcher from #172 and #173
@@ -155,7 +157,7 @@ export function inspectMigrationRecovery(state) {
     }
     if (state.status === 'legacy_migratable') {
       const marker = readPendingRecord(path, stat);
-      if (marker.owner && stoppedOwner(marker.owner) && matchesLegacyTree(state, marker.data)) {
+      if (matchesLegacyTree(state, marker.data) && pendingOwnerStopped(state, marker)) {
         return { receipt, pending: PENDING_RECORD_NAME, retryMarker: marker };
       }
     }
@@ -205,6 +207,44 @@ function stoppedOwner(owner) {
   }
 }
 
+function pendingOwnerStopped(state, marker) {
+  if (marker.owner) return stoppedOwner(marker.owner);
+  if (!marker.stat.isDirectory() || process.platform !== 'linux' || marker.stat.uid !== process.geteuid()) return false;
+  if (readlinkSync('/proc/self') !== String(process.pid)) return false;
+
+  // The old publisher's exclusive marker contains no PID after publication.
+  // Refuse if a same-user CLI can be targeting this workspace, or its
+  // process context cannot be read to rule that out.
+  const root = realpathSync(state.root);
+  for (const pid of readdirSync('/proc')) {
+    if (!/^[1-9]\d*$/.test(pid) || Number(pid) === process.pid) continue;
+    const processDir = join('/proc', pid);
+    if (lstatSync(processDir, { throwIfNoEntry: false })?.uid !== marker.stat.uid) continue;
+    try {
+      const argv = readFileSync(join(processDir, 'cmdline'), 'utf8').split('\0');
+      const command = argv.findIndex((arg, index) => index > 1
+        && (arg === 'setup' || arg === 'init') && MIGRATION_CLI_NAMES.has(basename(argv[index - 1])));
+      if (command === -1) continue;
+      if (legacyMigrationTargetsWorkspace(root, processDir, argv.slice(command + 1))) return false;
+    } catch (error) {
+      if (error?.code !== 'ENOENT' && error?.code !== 'ESRCH') return false;
+    }
+  }
+  return true;
+}
+
+function legacyMigrationTargetsWorkspace(root, processDir, args) {
+  const { value: explicitRoot } = parseFlagValue(args, '--workspace-root');
+  if (explicitRoot && isAbsolute(explicitRoot)) return realpathSync(explicitRoot) === root;
+  const cwd = readlinkSync(join(processDir, 'cwd'));
+  if (explicitRoot) return realpathSync(resolve(cwd, explicitRoot)) === root;
+  const fromRoot = relative(root, cwd);
+  if (fromRoot !== '..' && !fromRoot.startsWith(`..${sep}`)) return true;
+  // Init and Git discovery can override an implicit workspace root.
+  const environment = readFileSync(join(processDir, 'environ'), 'utf8');
+  return /(?:^|\0)(?:GSDD_WORKSPACE_ROOT|GIT_DIR|GIT_WORK_TREE)=[^\0]/.test(environment);
+}
+
 function readPendingRecord(path, stat) {
   let recordPath = path;
   let recordStat = stat;
@@ -213,12 +253,16 @@ function readPendingRecord(path, stat) {
     const entries = readdirSync(path);
     owner = entries.find((entry) => OWNER_TOKEN.test(entry));
     const ownerStat = owner && lstatSync(join(path, owner));
-    if (!entries.includes(PENDING_RECORD_FILE) || entries.length !== (owner ? 2 : 1)
+    if (owner && entries.length === 1) {
+      recordPath = join(path, owner);
+      recordStat = ownerStat;
+    } else if (!entries.includes(PENDING_RECORD_FILE) || entries.length !== (owner ? 2 : 1)
       || (ownerStat && (!ownerStat.isFile() || ownerStat.size !== 0))) {
       throw new Error('Pending migration record directory contains unexpected entries.');
+    } else {
+      recordPath = join(path, PENDING_RECORD_FILE);
+      recordStat = lstatSync(recordPath);
     }
-    recordPath = join(path, PENDING_RECORD_FILE);
-    recordStat = lstatSync(recordPath);
   }
   if (!recordStat.isFile()) throw new Error('Pending migration record must be a regular file.');
   return { stat, recordStat, recordPath, owner, data: JSON.parse(readFileSync(recordPath, 'utf8')) };
@@ -228,24 +272,26 @@ function markerMatchesReceipt(marker, receipt) {
   return isDeepStrictEqual(marker.data, { ...receipt, status: 'pending' });
 }
 
-function sameFileIdentity(left, right) {
+function sameFileIdentity(left, right, renamed = false) {
   return right && left.dev === right.dev && left.ino === right.ino
-    && left.size === right.size && left.mtimeMs === right.mtimeMs && left.ctimeMs === right.ctimeMs;
+    && left.size === right.size && left.mtimeMs === right.mtimeMs && (renamed || left.ctimeMs === right.ctimeMs);
 }
 
-function claimPendingRecord(path, original) {
+function claimPendingRecord(state, path, original) {
   const owner = newOwnerToken();
-  if (!owner || !stoppedOwner(original.owner)
+  if (!owner || !pendingOwnerStopped(state, original)
     || !sameFileIdentity(original.stat, lstatSync(path, { throwIfNoEntry: false }))
     || !sameFileIdentity(original.recordStat, lstatSync(original.recordPath, { throwIfNoEntry: false }))) {
-    throw new Error('Pending migration record or owner changed.');
+    throw new Error(`Pending migration record or owner changed. ${MIGRATION_RECOVERY_REFUSAL}`);
   }
-  // The unique source name makes this an exclusive claim. A concurrent retry
-  // cannot rename the same token or accidentally claim a later owner's token.
-  renameSync(join(path, original.owner), join(path, owner));
+  // Each source can be renamed once. For an ownerless marker the receipt
+  // itself becomes the owner file, so a stop during the claim leaves both.
+  const source = original.owner ? join(path, original.owner) : original.recordPath;
+  renameSync(source, join(path, owner));
   const current = readPendingRecord(path, lstatSync(path));
   if (current.owner !== owner || current.stat.dev !== original.stat.dev || current.stat.ino !== original.stat.ino
-    || !sameFileIdentity(original.recordStat, current.recordStat) || !isDeepStrictEqual(original.data, current.data)) {
+    || !sameFileIdentity(original.recordStat, current.recordStat, source === original.recordPath)
+    || !isDeepStrictEqual(original.data, current.data)) {
     throw new Error('Pending migration record changed during retry.');
   }
   return current;
@@ -262,7 +308,8 @@ function removeMatchingPendingRecord(path, receipt, original) {
     throw new Error('Pending migration record changed or does not match the receipt.');
   }
   unlinkSync(current.recordPath);
-  if (current.owner) unlinkSync(join(path, current.owner));
+  const ownerPath = current.owner && join(path, current.owner);
+  if (ownerPath && ownerPath !== current.recordPath) unlinkSync(ownerPath);
   if (current.recordPath !== path) rmdirSync(path);
   return true;
 }
@@ -277,7 +324,7 @@ export function clearStaleMigrationRecord(state, { staleMarker, preservedMarker 
     const receipt = readMigrationReceipt(state.dir);
     if (receipt?.status !== 'complete') throw new Error('The migration receipt does not record completion.');
     const path = join(state.root, PENDING_RECORD_NAME);
-    const marker = staleMarker.owner ? claimPendingRecord(path, staleMarker) : staleMarker;
+    const marker = staleMarker.owner ? claimPendingRecord(state, path, staleMarker) : staleMarker;
     if (!removeMatchingPendingRecord(path, receipt, marker)) return false;
     console.error(`Removed stale migration record ${PENDING_RECORD_NAME}.`);
     return true;
@@ -348,7 +395,7 @@ export function migrateLegacyState(root, {
   const receiptPath = join(state.dir, RECEIPT_NAME);
   const pendingPath = join(state.root, PENDING_RECORD_NAME);
   // Keep the exclusive record outside both roots through the move and rollback.
-  const marker = retryMarker ? claimPendingRecord(pendingPath, retryMarker) : publishPendingRecord(pendingPath, receipt);
+  const marker = retryMarker ? claimPendingRecord(state, pendingPath, retryMarker) : publishPendingRecord(pendingPath, receipt);
   if (retryMarker && (listMigrationRecoveryDirectories(state.root)?.length !== 0 || !matchesLegacyTree(state, receipt)
     || !originalRootsStillPresent())) {
     throw new Error(MIGRATION_RECOVERY_REFUSAL);

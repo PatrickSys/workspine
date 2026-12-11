@@ -106,11 +106,11 @@ function renameHook(target, action, receiptStatus = null) {
   `);
 }
 
-async function withPausedMigration(cwd, whilePaused) {
+async function withPausedMigration(cwd, whilePaused, entry = MAIN_CLI, args = MIGRATE) {
   const hook = renameHook('.work', 'pause');
   let child;
   const paused = new Promise((resolve, reject) => {
-    child = execFile(process.execPath, [MAIN_CLI, ...MIGRATE], childOptions(cwd, hook), (error) => {
+    child = execFile(process.execPath, [entry, ...args], childOptions(cwd, hook), (error) => {
       reject(error ?? new Error('Migration exited before reaching the rename.'));
     });
     let output = '';
@@ -161,9 +161,17 @@ test('migration recovery matrix matches release repairs and refuses interrupted 
   t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
   const source = path.join(root, 'release-source');
   const legacySource = path.join(root, 'legacy-source');
-  await Promise.all([[source, 'v0.36.0'], [legacySource, 'v0.27.0']].map(async ([destination, tag]) => {
-    expectStatus(await run('git', ['clone', '--shared', '--quiet', '--branch', tag, REPO, destination], root), 0);
-  }));
+  const baseSource = path.join(root, 'base-source');
+  await Promise.all([
+    ...[[source, 'v0.36.0'], [legacySource, 'v0.27.0']].map(async ([destination, tag]) => {
+      expectStatus(await run('git', ['clone', '--shared', '--quiet', '--branch', tag, REPO, destination], root), 0);
+    }),
+    (async () => {
+      expectStatus(await run('git', ['clone', '--shared', '--quiet', '--no-checkout', REPO, baseSource], root), 0);
+      expectStatus(await run('git', ['checkout', '--quiet', 'fee4daa36cd6fedf4f96dd484e0f121cb9b3ca0f'], baseSource), 0);
+    })(),
+  ]);
+  const baseCli = path.join(baseSource, 'bin', 'gsdd.mjs');
   const releaseCli = path.join(source, 'bin', 'gsdd.mjs');
   const legacySeed = path.join(root, 'legacy-seed');
   fs.mkdirSync(legacySeed);
@@ -211,15 +219,19 @@ test('migration recovery matrix matches release repairs and refuses interrupted 
   expectStatus(await run('git', ['checkout', '--quiet', '--force', 'v0.36.0'], source), 0);
   writeJson(packageFile, { ...json(packageFile), version: '0.36.0' });
 
-  const [releaseBeforeRename, mainBeforeRename, releaseAfterRename] = await Promise.all([
+  const [releaseBeforeRename, mainBeforeRename, releaseAfterRename, baseBeforeRename] = await Promise.all([
     interruptLegacy('release-before-rename', releaseCli, 'before'),
     interruptLegacy('main-before-rename', MAIN_CLI, 'before'),
     interruptLegacy('release-after-rename', releaseCli, 'after'),
+    interruptLegacy('base-before-rename', baseCli, 'before'),
   ]);
   assert.deepEqual(snapshot(releaseBeforeRename), legacyBefore);
   const { [MARKER]: pendingRecord, ...mainBefore } = snapshot(mainBeforeRename);
   assert.ok(pendingRecord['record.json']);
   assert.deepEqual(mainBefore, legacyBefore);
+  const { [MARKER]: baseRecord, ...baseBefore } = snapshot(baseBeforeRename);
+  assert.deepEqual(Object.keys(baseRecord), ['record.json']);
+  assert.deepEqual(baseBefore, legacyBefore);
   assert.deepEqual(snapshot(path.join(releaseAfterRename, '.work')), legacyBefore['.planning']);
   assert.equal(snapshot(path.join(releaseAfterRename, '.planning')), null);
   assert.equal(snapshot(path.join(releaseAfterRename, RECEIPT)), null);
@@ -296,8 +308,8 @@ test('migration recovery matrix matches release repairs and refuses interrupted 
       tag: ['migrate', 'migrate'], main: refuse,
     },
     {
-      name: 'pre-release pending record lacks migration process identity',
-      seed: mainBeforeRename, commands: [MIGRATE, ['init', '--migrate']], ownerless: true,
+      name: 'standalone pending record file beside an intact legacy tree',
+      seed: baseBeforeRename, commands: [MIGRATE, ['init', '--migrate']], marker: 'standalone',
       tag: ['migrate', 'migrate'], main: refuse,
     },
     {
@@ -313,13 +325,15 @@ test('migration recovery matrix matches release repairs and refuses interrupted 
     },
   ];
 
-  await Promise.all(rows.map((row, index) =>
+  const runRow = (row, index) =>
     t.test(row.name, async (rowTest) => {
       for (const [cliName, entry, expected] of [['v0.36.0', releaseCli, row.tag], ['main', MAIN_CLI, row.main ?? row.tag]]) {
         for (const [command, args] of (row.commands ?? COMMANDS).entries()) {
           await rowTest.test(`${cliName} ${args.join(' ')}`, async () => {
-            const cwd = path.join(root, `case-${index}-${cliName}-${command}`);
-            fs.cpSync(row.seed, cwd, { recursive: true });
+            const name = `case-${index}-${cliName}-${command}`;
+            const cwd = path.join(root, name);
+            if (row.interruptBase) await interruptLegacy(name, baseCli, 'before');
+            else fs.cpSync(row.seed, cwd, { recursive: true });
             const launcher = path.join(cwd, LAUNCHER);
             const manifest = path.join(cwd, MANIFEST);
             const receipt = path.join(cwd, RECEIPT);
@@ -333,16 +347,14 @@ test('migration recovery matrix matches release repairs and refuses interrupted 
               writeJson(manifest, value);
             }
             if (row.manifest === 'predates') writeJson(manifest, { ...json(manifest), generatedAt: '2000-01-01T00:00:00.000Z' });
+            const standalone = row.marker === 'standalone' && fs.readFileSync(path.join(marker, 'record.json'));
             if (row.marker) fs.rmSync(marker, { recursive: true, force: true });
+            if (standalone) fs.writeFileSync(marker, standalone);
             if (row.marker === 'text') fs.writeFileSync(marker, 'unrelated consumer text\n');
             if (row.marker === 'empty') fs.mkdirSync(marker);
             if (row.marker === 'file') writeJson(marker, { ...completeReceipt, status: 'pending' });
             if (row.marker === 'other') writeJson(marker, { ...completeReceipt, status: 'pending', pre_migration_tree_sha256: 'a'.repeat(64) });
             if (row.changedLegacy) fs.writeFileSync(path.join(cwd, '.planning', 'changed.txt'), 'consumer edit\n');
-            if (row.ownerless) {
-              const owner = fs.readdirSync(marker).find((name) => name.startsWith('owner-'));
-              if (owner) fs.unlinkSync(path.join(marker, owner));
-            }
             if (row.retainedBackup) {
               const retained = path.join(cwd, '.workspine-recovery-retained');
               fs.mkdirSync(retained);
@@ -437,7 +449,48 @@ test('migration recovery matrix matches release repairs and refuses interrupted 
           });
         }
       }
-    })));
+    });
+
+  await Promise.all(rows.map(runRow));
+  await runRow({
+    name: 'base stops before moving an intact v0.27.0 workspace and leaves only record.json',
+    interruptBase: true, commands: [MIGRATE, ['init', '--migrate']], tag: ['migrate', 'migrate'],
+    main: process.platform === 'linux' ? undefined : refuse,
+  }, rows.length);
+
+  await t.test('a live base migration and its live retry both keep exclusive ownership', { skip: process.platform !== 'linux' }, async () => {
+    const cwd = path.join(root, 'live-base');
+    fs.cpSync(legacySeed, cwd, { recursive: true });
+    await withPausedMigration(cwd, async () => {
+      assert.deepEqual(fs.readdirSync(path.join(cwd, MARKER)), ['record.json']);
+      const before = snapshot(cwd);
+      for (const args of [MIGRATE, ['init', '--migrate']]) {
+        const retry = await cli(MAIN_CLI, args, cwd);
+        expectStatus(retry, 1);
+        assert.match(retry.output, /restore a pre-migration backup/);
+        assert.deepEqual(snapshot(cwd), before);
+      }
+    }, baseCli);
+    const otherCwd = path.join(root, 'other-live-base');
+    fs.cpSync(legacySeed, otherCwd, { recursive: true });
+    const checkClaim = async () => {
+      const marker = path.join(cwd, MARKER);
+      const [owner, ...otherEntries] = fs.readdirSync(marker);
+      assert.match(owner, /^owner-/);
+      assert.deepEqual(otherEntries, []);
+      assert.equal(json(path.join(marker, owner)).status, 'pending');
+      const before = snapshot(cwd);
+      const retry = await cli(MAIN_CLI, MIGRATE, cwd);
+      expectStatus(retry, 1);
+      assert.match(retry.output, /restore a pre-migration backup/);
+      assert.deepEqual(snapshot(cwd), before);
+    };
+    await withPausedMigration(otherCwd, () => withPausedMigration(cwd, checkClaim),
+      baseCli, [...MIGRATE, '--workspace-root', otherCwd]);
+    expectStatus(await cli(MAIN_CLI, MIGRATE, cwd), 0);
+    assert.equal(snapshot(path.join(cwd, MARKER)), null);
+    assert.deepEqual(fs.readFileSync(path.join(cwd, '.work', 'consumer.bin')), CANARY);
+  });
 
   await t.test('a live migration and a live retry both keep exclusive ownership before the rename', async () => {
     const cwd = path.join(root, 'live-owner');
