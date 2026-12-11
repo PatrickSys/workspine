@@ -269,14 +269,14 @@ export function preflightLocalUpdateRepair(ctx) {
   }
 }
 
-function checkMigrationRecovery(state, recovery, { dryRun = false } = {}) {
+function checkMigrationRecovery(state, recovery) {
   if (recovery.pending) return MIGRATION_RECOVERY_REFUSAL;
   const directories = listMigrationRecoveryDirectories(state.root);
   if (directories === null) return `${migrationRecoveryListingError(state.root)} No files were written.`;
   if (directories.length > 0) {
     console.error(`WARNING: Retained migration recovery directories: ${directories.join(', ')}. Run \`npx -y workspine health\` for details.`);
   }
-  return dryRun ? null : clearStaleMigrationRecord(state, recovery);
+  return null;
 }
 
 export function createCmdInit(ctx) {
@@ -409,6 +409,7 @@ export function createCmdInit(ctx) {
         process.exitCode = 1;
         return;
       }
+      clearStaleMigrationRecord(state, recovery);
     }
 
     let initializedConfig;
@@ -615,13 +616,14 @@ export function createCmdUpdate(ctx) {
     const state = resolveStateDir(ctx.cwd);
     const isDry = updateArgs.includes('--dry-run') || updateArgs.includes('--dry');
     const recovery = inspectMigrationRecovery(state);
-    const refusal = checkMigrationRecovery(state, recovery, { dryRun: isDry }) ?? stateAuthorityGate(state).message;
+    const refusal = checkMigrationRecovery(state, recovery) ?? stateAuthorityGate(state).message;
     if (refusal) {
       console.error(`ERROR: ${refusal}`);
       printRepoUpdateBoundary(ctx, { failed: true });
       process.exitCode = 1;
       return;
     }
+    if (!isDry) clearStaleMigrationRecord(state, recovery);
     // Ordinary update is the one manifest-owned reconciliation route. Selectors were an unsafe
     // partial-update escape hatch: templates, helpers, skills, and every owned adapter move
     // together through the existing preflight/writer seams.

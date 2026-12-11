@@ -945,32 +945,42 @@ describe('gsdd setup facade', () => {
     }
   }
 
-  for (const [mode, description] of [['zero-byte', 'a zero-byte'], ['unreadable', 'an unreadable'], ['empty-directory', 'an empty directory']]) {
-    test(`setup migrates an untouched legacy tree beside ${description} marker`, {
-      skip: mode === 'unreadable' && (process.platform !== 'linux' || process.getuid?.() === 0),
-    }, async () => {
-      const bytes = Buffer.from([0, 1, 13, 10, 255]);
-      const marker = path.join(tmpDir, pendingMarker);
-      writeFile(path.join(tmpDir, '.planning', 'config.json'), '{"initVersion":"v1.1"}');
-      writeFile(path.join(tmpDir, '.planning', 'consumer.bin'), bytes);
-      if (mode === 'empty-directory') fs.mkdirSync(marker);
-      else writeFile(marker, mode === 'zero-byte' ? '' : '{"status":"pending"}');
-      if (mode === 'unreadable') {
-        fs.chmodSync(marker, 0o000);
-        assert.throws(() => fs.readFileSync(marker), { code: 'EACCES' });
-      }
+  for (const args of [
+    ['update'], ['init'], ['init', '--migrate'], ['setup', '--yes'],
+    ['setup', '--migrate', '--yes'], ['setup', '--migrate', '--dry-run'],
+  ]) {
+    for (const kind of ['zero-byte', 'empty directory', 'readable non-empty', 'unreadable non-empty']) {
+      const unreadable = kind === 'unreadable non-empty';
+      for (const retainedRecovery of [false, true]) {
+        const recovery = retainedRecovery ? ' with retained recovery' : '';
+        test(`${args.join(' ')} preserves the ${kind} pending marker beside untouched legacy state${recovery}`, {
+          skip: unreadable && (process.platform !== 'linux' || process.getuid?.() === 0),
+        }, async () => {
+          writeFile(path.join(tmpDir, '.planning', 'config.json'), '{"initVersion":"v1.1"}');
+          writeFile(path.join(tmpDir, '.planning', 'consumer.bin'), Buffer.from([0, 1, 13, 10, 255]));
+          if (retainedRecovery) writeFile(path.join(tmpDir, '.workspine-recovery-retained', 'backup'), 'preserve');
+          const marker = path.join(tmpDir, pendingMarker);
+          if (kind === 'empty directory') fs.mkdirSync(marker);
+          else writeFile(marker, kind === 'zero-byte' ? '' : '{"status":"pending"}');
 
-      const dryRun = await runCliAsMain(tmpDir, ['setup', '--migrate', '--dry-run']);
-      assert.strictEqual(dryRun.exitCode, 0, dryRun.output);
-      assert.ok(fs.existsSync(marker));
-      assert.ok(!fs.existsSync(path.join(tmpDir, '.work')));
-      const result = await runCliAsMain(tmpDir, ['setup', '--migrate', '--yes']);
-      assert.strictEqual(result.exitCode, 0, result.output);
-      assert.match(result.output, /Removed stale migration record/);
-      assert.ok(!fs.existsSync(marker));
-      assert.ok(!fs.existsSync(path.join(tmpDir, '.planning')));
-      assert.deepStrictEqual(fs.readFileSync(path.join(tmpDir, '.work', 'consumer.bin')), bytes);
-    });
+          const before = snapshotTree(tmpDir);
+          const original = fs.lstatSync(marker);
+          if (unreadable) fs.chmodSync(marker, 0o000);
+          try {
+            if (unreadable) assert.throws(() => fs.readFileSync(marker), { code: 'EACCES' });
+            const result = await runCliAsMain(tmpDir, args);
+            assert.strictEqual(result.exitCode, 1, result.output);
+            assert.doesNotMatch(result.output, /Removed stale migration record/);
+            assert.deepStrictEqual(fs.lstatSync(marker, { throwIfNoEntry: false })?.ino, original.ino);
+            if (unreadable) assert.strictEqual(fs.lstatSync(marker).mode & 0o777, 0o000);
+            assert.match(result.stderr, /A previous migration to \.work\/ did not finish.*No files were written/);
+          } finally {
+            if (unreadable && fs.existsSync(marker)) fs.chmodSync(marker, original.mode & 0o777);
+          }
+          assert.deepStrictEqual(snapshotTree(tmpDir), before);
+        });
+      }
+    }
   }
 
   test('update repairs a launcher with a complete receipt and an older pending marker file', async () => {
@@ -994,52 +1004,6 @@ describe('gsdd setup facade', () => {
     assert.match(updated.output, /Removed stale migration record/);
     assert.ok(!fs.existsSync(marker));
     assert.ok(fs.existsSync(helper));
-  });
-
-  test('a stale marker cleanup cannot unlink a competing live migration marker', async () => {
-    const entry = path.join(ROOT, 'bin', 'gsdd.mjs');
-    writeFile(path.join(tmpDir, '.planning', 'config.json'), '{"initVersion":"v1.1"}');
-    const marker = path.join(tmpDir, pendingMarker);
-    writeFile(marker, '');
-    const interruptMove = `
-      import fs from 'node:fs';
-      import { syncBuiltinESMExports } from 'node:module';
-      import { resolve } from 'node:path';
-      const { renameSync } = fs;
-      fs.renameSync = (source, destination) => {
-        renameSync(source, destination);
-        if (destination === resolve('.work')) process.exit(73);
-      };
-      syncBuiltinESMExports();
-    `;
-    const startCompetingMigration = `
-      import fs from 'node:fs';
-      import { spawnSync } from 'node:child_process';
-      import { syncBuiltinESMExports } from 'node:module';
-      import { resolve } from 'node:path';
-      const { unlinkSync } = fs;
-      fs.unlinkSync = (target) => {
-        if (target === resolve(${JSON.stringify(pendingMarker)})) {
-          const other = spawnSync(process.execPath, process.argv.slice(1), {
-            encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: ${JSON.stringify(`--import=data:text/javascript,${encodeURIComponent(interruptMove)}`)} },
-          });
-          if (other.status !== 73) throw new Error(other.stdout + other.stderr);
-        }
-        return unlinkSync(target);
-      };
-      syncBuiltinESMExports();
-    `;
-    const args = ['setup', '--migrate', '--yes'];
-    const result = runInstalled(entry, tmpDir, args, {
-      NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent(startCompetingMigration)}`,
-    });
-    assert.strictEqual(result.status, 1, result.stdout + result.stderr);
-    assert.ok(fs.existsSync(path.join(tmpDir, '.work')));
-    assert.ok(!fs.existsSync(path.join(tmpDir, '.planning')));
-    assert.ok(fs.existsSync(marker));
-    const retry = await runCliAsMain(tmpDir, args);
-    assert.strictEqual(retry.exitCode, 1, retry.output);
-    assert.match(retry.stderr, /did not finish.*restore a pre-migration backup.*workspine setup --migrate --yes/i);
   });
 
   test('migration rolls back when completion receipt publication fails', () => {

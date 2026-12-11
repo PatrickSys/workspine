@@ -282,6 +282,25 @@ describe('Health — pre-init guard', () => {
     });
   }
 
+  test('health reports a recovery backup with the wrong size and no digest as a mismatch', async () => {
+    const directory = '.workspine-recovery-size-mismatch';
+    const original = '.work/config.json';
+    const backup = 'files/config.json';
+    const contents = 'legacy config';
+    writeFile(`${directory}/${backup}`, contents);
+    writeFile(`${directory}/recovery.json`, JSON.stringify({
+      firstError: 'Migration did not finish',
+      files: [{ original, backup, size: Buffer.byteLength(contents) + 1 }],
+    }));
+
+    const human = await runCliAsMain(tmpDir, ['health']);
+    const json = await runCliAsMain(tmpDir, ['health', '--json']);
+    const warning = JSON.parse(json.stdout).warnings.find(({ id }) => id === 'W13');
+    for (const report of [human.stdout, warning.message]) {
+      assert.ok(report.includes(`${original} in ${directory}/${backup} (does not match)`), report);
+    }
+  });
+
   test('health lists backup files when a recovery note contains empty paths', async () => {
     const directory = '.workspine-recovery-empty-paths';
     const backup = `${directory}/files/.work/config.json`;

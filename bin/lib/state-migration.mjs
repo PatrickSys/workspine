@@ -1,5 +1,5 @@
 import { createHash } from 'crypto';
-import { lstatSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmdirSync, rmSync, unlinkSync } from 'fs';
+import { lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmdirSync, rmSync, unlinkSync } from 'fs';
 import { join, relative } from 'path';
 import { writeFileAtomic } from './atomic-write.mjs';
 import { readManifest } from './manifest.mjs';
@@ -121,18 +121,6 @@ export function recordHistoricalMigrationCompletion(workDir, recovery) {
   }
 }
 
-function isUnwrittenLegacyRecord(path, stat) {
-  if (stat.isDirectory()) return readdirSync(path).length === 0;
-  if (!stat.isFile()) return false;
-  if (stat.size === 0) return true;
-  try {
-    readFileSync(path);
-    return false;
-  } catch (error) {
-    return error?.code === 'EACCES' || error?.code === 'EPERM';
-  }
-}
-
 export function inspectMigrationRecovery(state) {
   const receipt = migrationReceiptStatus(state.dir);
   if (receipt === 'pending' || receipt === 'unverified') {
@@ -144,9 +132,7 @@ export function inspectMigrationRecovery(state) {
   try {
     const stat = lstatSync(path, { throwIfNoEntry: false });
     if (!stat) return { receipt, pending: null, staleMarker: null };
-    if (finished || (state.status === 'legacy_migratable' && isUnwrittenLegacyRecord(path, stat))) {
-      return { receipt, pending: null, staleMarker: stat };
-    }
+    if (finished) return { receipt, pending: null, staleMarker: stat };
   } catch {
     // Unknown marker state matters only when completion could not be established.
   }
@@ -174,20 +160,9 @@ export function clearStaleMigrationRecord(state, { staleMarker }) {
   if (!staleMarker) return null;
   const path = join(state.root, PENDING_RECORD_NAME);
   try {
-    if (state.status === 'legacy_migratable' && resolveStateDir(state.root).status !== 'legacy_migratable') {
-      return MIGRATION_RECOVERY_REFUSAL;
-    }
     const current = lstatSync(path, { throwIfNoEntry: false });
-    if (!current) return null;
-    if (current.dev !== staleMarker.dev || current.ino !== staleMarker.ino) {
-      return state.status === 'current' ? null : MIGRATION_RECOVERY_REFUSAL;
-    }
-    if (state.status === 'legacy_migratable') {
-      if (!isUnwrittenLegacyRecord(path, current)) return MIGRATION_RECOVERY_REFUSAL;
-      // Neither operation can clear a newly published nonempty directory.
-      if (current.isDirectory()) rmdirSync(path);
-      else unlinkSync(path);
-    } else if (current.isDirectory()) {
+    if (!current || current.dev !== staleMarker.dev || current.ino !== staleMarker.ino) return null;
+    if (current.isDirectory()) {
       removePublishedRecord(path);
     } else {
       unlinkSync(path);
@@ -196,21 +171,18 @@ export function clearStaleMigrationRecord(state, { staleMarker }) {
     return null;
   } catch (error) {
     if (error?.code === 'ENOENT') return null;
-    if (state.status === 'legacy_migratable') return MIGRATION_RECOVERY_REFUSAL;
     console.error(`WARNING: Could not remove stale migration record ${PENDING_RECORD_NAME}: ${String(error?.message ?? error)}`);
     return null;
   }
 }
 
 function publishPendingRecord(path, receipt) {
-  // Publish a nonempty directory in one rename. A retry clearing an older
-  // incomplete marker file cannot unlink this directory, even if it races us.
-  const staging = mkdtempSync(`${path}.`);
+  // Claim the path exclusively. Even an empty directory blocks another migration.
+  mkdirSync(path, { mode: 0o700 });
   try {
-    writeFileAtomic(join(staging, PENDING_RECORD_FILE), formatReceipt(receipt));
-    renameSync(staging, path);
+    writeFileAtomic(join(path, PENDING_RECORD_FILE), formatReceipt(receipt));
   } catch (error) {
-    rmSync(staging, { recursive: true, force: true });
+    rmSync(path, { recursive: true, force: true });
     throw error;
   }
 }

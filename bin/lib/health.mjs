@@ -46,10 +46,11 @@ function recoveryBackupStatus(recoveryPath, { backup, size, sha256 }) {
   try {
     const stat = lstatSync(backupPath);
     if (!stat.isFile()) return 'does not match';
+    const validSize = Number.isSafeInteger(size) && size >= 0;
+    if (validSize && stat.size !== size) return 'does not match';
     const realBackup = realpathSync(backupPath);
     if (!isStrictlyInside(realpathSync(recoveryPath), realBackup)) return 'does not match';
-    if (!Number.isSafeInteger(size) || size < 0 || typeof sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(sha256)) return 'unverified';
-    if (stat.size !== size) return 'does not match';
+    if (!validSize || typeof sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(sha256)) return 'unverified';
     const bytes = readFileSync(realBackup);
     if (bytes.length !== size || createHash('sha256').update(bytes).digest('hex') !== sha256) return 'does not match';
     return 'kept';
