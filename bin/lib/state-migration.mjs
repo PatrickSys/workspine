@@ -45,7 +45,7 @@ export function prepareMigrationWrites({ root, legacyDir, workDir, targets }) {
   };
   checkDirectory(root, lstatSync(root));
 
-  for (const { path, directory = false, replace = false, write = true, changesMode = false } of targets) {
+  for (const { path, directory = false, replace = false, write = true, writeWhenPresent, changesMode = false } of targets) {
     const parts = relative(root, path).split(sep);
     let parent = root;
     let parentStat = lstatSync(root);
@@ -54,13 +54,14 @@ export function prepareMigrationWrites({ root, legacyDir, workDir, targets }) {
       const isTarget = index === parts.length - 1;
       const isDirectory = !isTarget || directory;
       const stat = parentStat && inspectTarget(root, current, isDirectory);
-      if (write && parentStat && (!stat || (isTarget && replace))) checkDirectory(parent, parentStat);
-      if (write && isTarget && stat && !isDirectory) {
+      const needsWrite = write && (!isTarget || !stat || (writeWhenPresent?.() ?? true));
+      if (needsWrite && parentStat && (!stat || (isTarget && replace))) checkDirectory(parent, parentStat);
+      if (needsWrite && isTarget && stat && !isDirectory) {
         if (!replace) assertWritable(root, current, stat);
         if (!snapshots.has(current)) {
           snapshots.set(current, { bytes: readFileSync(current), mode: stat.mode, changesMode, replace });
         }
-      } else if (write && !stat && !snapshots.has(current)) {
+      } else if (needsWrite && !stat && !snapshots.has(current)) {
         snapshots.set(current, { directory: isDirectory });
       }
       parent = current;

@@ -162,10 +162,10 @@ function preflightMigrationWrites(ctx, { workDir, briefSource, templatePlan, sel
     { path: gitignore, write: gitignoreEntries(stateDirName, selectedConfig).some((entry) => !ignored.includes(entry)) },
   );
   for (const file of WORK_STRUCTURE_FILES) {
-    const path = join(planningDir, file);
-    const existing = lstatSync(path, { throwIfNoEntry: false });
-    const append = file === 'graph/events.jsonl' && existing?.isFile() && readGraphEvents(planningDir).events.length === 0;
-    targets.push({ path, write: !existing || append });
+    targets.push({
+      path: join(planningDir, file),
+      writeWhenPresent: () => file === 'graph/events.jsonl' && readGraphEvents(planningDir).events.length === 0,
+    });
   }
   if (briefSource) {
     const path = join(planningDir, 'PROJECT_BRIEF.md');

@@ -73,9 +73,32 @@ describe('same-parent legacy state migration', () => {
     assert.deepStrictEqual(snapshot(legacy), before);
   });
 
-  test('migration delegates temporary cleanup to the atomic writer and never unlinks the receipt destination', () => {
-    const source = fs.readFileSync(MODULE, 'utf8');
-    assert.doesNotMatch(source, /unlinkSync|unlinkFile|rmSync\([^\n]*migration-receipt/);
+  test('failed atomic receipt publication cleans its temporary file and preserves a competing destination', async () => {
+    const { migrateLegacyState } = await loadMigration();
+    const { createAtomicFileWriter } = await import('../bin/lib/atomic-write.mjs');
+    const legacy = writeLegacyTree(tmp);
+    const before = snapshot(legacy);
+    const receiptName = 'migration-receipt.json';
+    const competingBytes = Buffer.from('{"competing":true}\n');
+    const publicationError = new Error('injected receipt rename failure');
+    const writeReceipt = createAtomicFileWriter({
+      operations: {
+        openSync: fs.openSync,
+        writeFileSync: fs.writeFileSync,
+        fsyncSync: fs.fsyncSync,
+        closeSync: fs.closeSync,
+        renameSync(_source, destination) {
+          fs.writeFileSync(destination, competingBytes, { flag: 'wx' });
+          throw publicationError;
+        },
+        unlinkSync: fs.unlinkSync,
+      },
+    });
+
+    assert.throws(() => migrateLegacyState(tmp, { writeReceipt }), (error) => error === publicationError);
+    assert.strictEqual(fs.existsSync(path.join(tmp, '.work')), false);
+    assert.deepStrictEqual(fs.readFileSync(path.join(legacy, receiptName)), competingBytes);
+    assert.deepStrictEqual(snapshot(legacy).filter((entry) => entry.path !== receiptName), before);
   });
 
   test('rename failure leaves the supported legacy tree untouched', async () => {
