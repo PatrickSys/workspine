@@ -247,6 +247,41 @@ describe('Health — pre-init guard', () => {
     }
   });
 
+  for (const reason of ['permission denied', 'missing digest']) {
+    test(`health reports a recovery backup as unverified with ${reason}`, {
+      skip: reason === 'permission denied' && (process.platform !== 'linux' || process.getuid?.() === 0),
+    }, async () => {
+      const directory = '.workspine-recovery-unverified';
+      const original = '.work/config.json';
+      const backup = 'files/config.json';
+      const contents = 'legacy config';
+      const record = { original, backup, size: Buffer.byteLength(contents) };
+      const sha256 = createHash('sha256').update(contents).digest('hex');
+      if (reason === 'permission denied') record.sha256 = sha256;
+      writeFile(`${directory}/${backup}`, contents);
+      writeFile(`${directory}/files/control.json`, contents);
+      writeFile(`${directory}/recovery.json`, JSON.stringify({
+        firstError: 'Migration did not finish',
+        files: [record, { ...record, original: 'control.json', backup: 'files/control.json', sha256 }],
+      }));
+      const backupPath = path.join(tmpDir, directory, backup);
+      if (reason === 'permission denied') fs.chmodSync(backupPath, 0o000);
+
+      try {
+        if (reason === 'permission denied') assert.throws(() => fs.readFileSync(backupPath), { code: 'EACCES' });
+        const human = await runCliAsMain(tmpDir, ['health']);
+        const json = await runCliAsMain(tmpDir, ['health', '--json']);
+        const warning = JSON.parse(json.stdout).warnings.find(({ id }) => id === 'W13');
+        for (const report of [human.stdout, warning.message]) {
+          assert.ok(report.includes(`${original} in ${directory}/${backup} (unverified)`), report);
+          assert.ok(report.includes(`control.json in ${directory}/files/control.json (kept)`), report);
+        }
+      } finally {
+        if (reason === 'permission denied') fs.chmodSync(backupPath, 0o600);
+      }
+    });
+  }
+
   test('health lists backup files when a recovery note contains empty paths', async () => {
     const directory = '.workspine-recovery-empty-paths';
     const backup = `${directory}/files/.work/config.json`;

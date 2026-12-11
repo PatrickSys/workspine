@@ -27,7 +27,7 @@ import {
 } from './init-flow.mjs';
 import { resolveWorkspaceContext } from './workspace-root.mjs';
 import { stateAuthorityGate } from './state-dir.mjs';
-import { findPendingMigrationRecord } from './state-migration.mjs';
+import { inspectMigrationRecovery, MIGRATION_RECOVERY_FIX, PENDING_RECORD_NAME } from './state-migration.mjs';
 import { listMigrationRecoveryDirectories, migrationRecoveryListingError } from './migration-writes.mjs';
 import { WORKFLOW_ID_PREFIX } from './workflows.mjs';
 
@@ -45,14 +45,16 @@ function recoveryBackupStatus(recoveryPath, { backup, size, sha256 }) {
   if (isAbsolute(backup) || !isStrictlyInside(recoveryPath, backupPath)) return 'does not match';
   try {
     const stat = lstatSync(backupPath);
-    if (!stat.isFile() || stat.size !== size) return 'does not match';
+    if (!stat.isFile()) return 'does not match';
     const realBackup = realpathSync(backupPath);
     if (!isStrictlyInside(realpathSync(recoveryPath), realBackup)) return 'does not match';
+    if (!Number.isSafeInteger(size) || size < 0 || typeof sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(sha256)) return 'unverified';
+    if (stat.size !== size) return 'does not match';
     const bytes = readFileSync(realBackup);
     if (bytes.length !== size || createHash('sha256').update(bytes).digest('hex') !== sha256) return 'does not match';
     return 'kept';
   } catch (error) {
-    return error?.code === 'ENOENT' ? 'missing' : 'does not match';
+    return error?.code === 'ENOENT' ? 'missing' : 'unverified';
   }
 }
 
@@ -98,11 +100,19 @@ function migrationRecoveryWarnings(state) {
       id: 'W13', severity: 'WARN', message: describeRecoveryDirectory(root, directory),
       fix: `Preserve ${directory}/ and review its backups before retrying setup.`,
     }));
-  const pendingRecord = findPendingMigrationRecord(state);
-  if (pendingRecord) {
+  const recovery = inspectMigrationRecovery(state);
+  if (recovery.pending) {
     warnings.unshift({
-      id: 'W13', severity: 'WARN', message: `${pendingRecord} is pending or could not be verified as complete.`,
-      fix: 'Inspect the migration receipt and preserve the workspace state before retrying setup.',
+      id: 'W13', severity: 'WARN', message: `${recovery.pending} is pending or could not be verified as complete.`,
+      fix: MIGRATION_RECOVERY_FIX,
+    });
+  } else if (recovery.staleMarker) {
+    let command = 'npx -y workspine setup --yes';
+    if (state.status === 'legacy_migratable') command = 'npx -y workspine setup --migrate --yes';
+    if (recovery.receipt === 'historical' && directories?.length) command = 'npx -y workspine update';
+    warnings.unshift({
+      id: 'W13', severity: 'WARN', message: `Stale migration record ${PENDING_RECORD_NAME}.`,
+      fix: `Run \`${command}\` to remove it.`,
     });
   }
   return warnings;

@@ -1,5 +1,6 @@
 const assert = require('assert');
 const { spawnSync } = require('child_process');
+const { createHash } = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -155,6 +156,38 @@ describe('historical repository update bridge', () => {
     const modified = run(process.execPath, [CURRENT_CLI, 'setup', '--migrate', '--yes'], { cwd: fixture });
     assert.strictEqual(modified.status, 1, modified.stdout + modified.stderr);
     assert.match(modified.stderr, /did not finish/);
+  });
+
+  test('update restores a deleted launcher after a published v0.36.0 migration', () => {
+    const fixture = fs.mkdtempSync(path.join(suiteRoot, 'v0-36-0-missing-launcher-'));
+    requireSuccess(run('git', ['checkout', '--quiet', '--force', 'v0.36.0'], { cwd: sourceClone }), 'checkout v0.36.0');
+    // The release job writes the published version before packing the tag.
+    const packagePath = path.join(sourceClone, 'package.json');
+    const packageJson = JSON.parse(fs.readFileSync(packagePath, 'utf8'));
+    fs.writeFileSync(packagePath, JSON.stringify({ ...packageJson, version: '0.36.0' }));
+    requireSuccess(run('git', ['init', '--quiet'], { cwd: fixture }), 'git init migration fixture');
+    fs.mkdirSync(path.join(fixture, '.planning'));
+    fs.writeFileSync(path.join(fixture, '.planning', 'config.json'), '{"initVersion":"v1.1"}');
+    requireSuccess(run(process.execPath, [path.join(sourceClone, 'bin', 'gsdd.mjs'), 'setup', '--migrate', '--yes'], { cwd: fixture }), 'v0.36.0 migration');
+
+    const receiptPath = path.join(fixture, '.work', 'migration-receipt.json');
+    const receipt = JSON.parse(fs.readFileSync(receiptPath, 'utf8'));
+    assert.strictEqual(receipt.status, undefined);
+    const launcher = path.join(fixture, '.work', 'bin', 'gsdd.mjs');
+    assert.strictEqual(createHash('sha256').update(fs.readFileSync(launcher)).digest('hex'),
+      '593d878eb2808dd318abccc67d0efef5b90addfc29a7a03f8114d1a1101a9fcf');
+    fs.unlinkSync(launcher);
+
+    const result = updateFixture(fixture);
+    requireSuccess(result, 'repair the missing v0.36.0 launcher');
+    const manifest = JSON.parse(fs.readFileSync(path.join(fixture, '.work', 'generation-manifest.json'), 'utf8'));
+    assert.strictEqual(createHash('sha256').update(fs.readFileSync(launcher)).digest('hex'), manifest.runtimeHelpers['bin/gsdd.mjs']);
+    assert.deepStrictEqual(JSON.parse(fs.readFileSync(receiptPath, 'utf8')), { ...receipt, status: 'complete' });
+    fs.unlinkSync(launcher);
+    requireSuccess(updateFixture(fixture), 'repair the launcher again after the manifest has been refreshed');
+    assert.ok(fs.existsSync(launcher));
+    const health = run(process.execPath, [CURRENT_CLI, 'health', '--json'], { cwd: fixture });
+    assert.ok(!JSON.parse(health.stdout).warnings.some(({ id }) => id === 'W13'), health.stdout);
   });
 
   for (const { tag, profile, manifestFixture, preRename } of HISTORICAL_TAGS) {
