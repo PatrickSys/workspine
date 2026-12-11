@@ -288,7 +288,7 @@ describe('gsdd setup facade', () => {
     assert.deepStrictEqual(fs.readFileSync(path.join(work, 'phases', '01-pilot', 'PLAN.md')), plan);
     assert.ok(fs.existsSync(path.join(work, 'migration-receipt.json')));
     assert.ok(fs.existsSync(path.join(work, 'generation-manifest.json')));
-    assert.ok(!fs.existsSync(path.join(work, '.local')), 'success must remove the temporary recovery files');
+    assert.ok(!fs.existsSync(path.join(work, '.local')), 'migration must not create .work/.local when legacy state has none');
     assert.ok(!fs.readdirSync(tmpDir).some((name) => name.startsWith('.workspine-recovery-')));
     assert.match(fs.readFileSync(gitignore, 'utf8'), /^\.work\/\.local\/$/m);
   });
@@ -720,6 +720,112 @@ describe('gsdd setup facade', () => {
     const repeat = await runCliAsMain(root, ['setup', '--yes']);
     assert.strictEqual(repeat.exitCode, 0, repeat.output);
     assert.match(repeat.output, /state already exists/);
+  });
+
+  test('setup refuses an unfinished receipt even with a newer generation manifest', async () => {
+    writeFile(path.join(tmpDir, '.planning', 'config.json'), '{"initVersion":"v1.1"}');
+    const migrated = await runCliAsMain(tmpDir, ['setup', '--migrate', '--yes']);
+    assert.strictEqual(migrated.exitCode, 0, migrated.output);
+    const receiptPath = path.join(tmpDir, '.work', 'migration-receipt.json');
+    const manifestPath = path.join(tmpDir, '.work', 'generation-manifest.json');
+    const receipt = JSON.parse(fs.readFileSync(receiptPath, 'utf8'));
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    assert.strictEqual(receipt.status, 'complete');
+    receipt.status = 'pending';
+    writeFile(receiptPath, JSON.stringify(receipt));
+    for (const offset of [0, 10 * 60 * 1000]) {
+      manifest.generatedAt = new Date(Date.parse(receipt.migrated_at) + offset).toISOString();
+      writeFile(manifestPath, JSON.stringify(manifest));
+      const before = snapshotTree(tmpDir);
+      const retry = await runCliAsMain(tmpDir, ['setup', '--yes']);
+      assert.strictEqual(retry.exitCode, 1, retry.output);
+      assert.match(retry.output, /did not finish/);
+      assert.doesNotMatch(retry.output, /state already exists|Setup complete/);
+      assert.deepStrictEqual(snapshotTree(tmpDir), before);
+    }
+  });
+
+  test('setup accepts a previously completed receipt without an explicit status', async () => {
+    writeFile(path.join(tmpDir, '.planning', 'config.json'), '{"initVersion":"v1.1"}');
+    const migrated = await runCliAsMain(tmpDir, ['setup', '--migrate', '--yes']);
+    assert.strictEqual(migrated.exitCode, 0, migrated.output);
+    const receiptPath = path.join(tmpDir, '.work', 'migration-receipt.json');
+    const receipt = JSON.parse(fs.readFileSync(receiptPath, 'utf8'));
+    delete receipt.status;
+    receipt.migrated_at = '2099-01-01T00:00:00.000Z';
+    writeFile(receiptPath, JSON.stringify(receipt));
+
+    const retry = await runCliAsMain(tmpDir, ['setup', '--yes']);
+    assert.strictEqual(retry.exitCode, 0, retry.output);
+    assert.match(retry.output, /state already exists/);
+  });
+
+  test('setup refuses a recovery directory beside an older receipt and a future manifest', async () => {
+    writeFile(path.join(tmpDir, '.planning', 'config.json'), '{"initVersion":"v1.1"}');
+    const migrated = await runCliAsMain(tmpDir, ['setup', '--migrate', '--yes']);
+    assert.strictEqual(migrated.exitCode, 0, migrated.output);
+    const receiptPath = path.join(tmpDir, '.work', 'migration-receipt.json');
+    const manifestPath = path.join(tmpDir, '.work', 'generation-manifest.json');
+    const receipt = JSON.parse(fs.readFileSync(receiptPath, 'utf8'));
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    delete receipt.status;
+    manifest.generatedAt = new Date(Date.parse(receipt.migrated_at) + 10 * 60 * 1000).toISOString();
+    writeFile(receiptPath, JSON.stringify(receipt));
+    writeFile(manifestPath, JSON.stringify(manifest));
+    writeFile(path.join(tmpDir, '.workspine-recovery-kept', 'files', 'config.json'), 'original');
+    const before = snapshotTree(tmpDir);
+
+    const retry = await runCliAsMain(tmpDir, ['setup', '--yes']);
+    assert.strictEqual(retry.exitCode, 1, retry.output);
+    assert.match(retry.output, /did not finish/);
+    assert.doesNotMatch(retry.output, /state already exists|Setup complete/);
+    assert.deepStrictEqual(snapshotTree(tmpDir), before);
+  });
+
+  test('migration rolls back when completion receipt publication fails', () => {
+    writeFile(path.join(tmpDir, '.planning', 'config.json'), '{"initVersion":"v1.1"}');
+    const before = snapshotTree(tmpDir);
+    const failCompletionReceipt = `
+      import fs from 'node:fs';
+      import { syncBuiltinESMExports } from 'node:module';
+      import { resolve } from 'node:path';
+      const { renameSync } = fs;
+      let receiptWrites = 0;
+      fs.renameSync = (source, destination) => {
+        if (destination === resolve('.work', 'migration-receipt.json') && ++receiptWrites === 2) {
+          throw new Error('Injected completion receipt publication failure');
+        }
+        return renameSync(source, destination);
+      };
+      syncBuiltinESMExports();
+    `;
+
+    const result = runInstalled(path.join(ROOT, 'bin', 'gsdd.mjs'), tmpDir,
+      ['setup', '--migrate', '--yes'], {
+        NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent(failCompletionReceipt)}`,
+      });
+    assert.strictEqual(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stderr, /Injected completion receipt publication failure/);
+    assert.match(result.stderr, /Restored \.planning\//);
+    assert.doesNotMatch(result.stdout, /Setup complete/);
+    assert.deepStrictEqual(snapshotTree(tmpDir), before);
+  });
+
+  test('init and update warn once about retained recovery directories and preserve their files', async () => {
+    const initialized = await runCliAsMain(tmpDir, ['setup', '--yes']);
+    assert.strictEqual(initialized.exitCode, 0, initialized.output);
+    const recoveryDirs = ['.workspine-recovery-first', '.workspine-recovery-second'];
+    const recoveryFiles = recoveryDirs.map((name) => path.join(tmpDir, name, 'files', 'config.json'));
+    recoveryFiles.forEach((file) => writeFile(file, 'original \n'));
+
+    for (const args of [['init', '--auto', '--tools', 'agents'], ['update']]) {
+      const result = await runCliAsMain(tmpDir, args);
+      assert.strictEqual(result.exitCode, 0, result.output);
+      const warnings = result.stderr.split('\n').filter((line) => /WARNING:.*recovery/i.test(line));
+      assert.strictEqual(warnings.length, 1, result.output);
+      recoveryDirs.forEach((name) => assert.ok(warnings[0].includes(name), warnings[0]));
+      recoveryFiles.forEach((file) => assert.strictEqual(fs.readFileSync(file, 'utf8'), 'original \n'));
+    }
   });
 
   test('bare interactive setup defaults to this repo and recommended portable skills with one consent', async () => {

@@ -73,6 +73,7 @@ function writeAlignedTruthFixtures() {
 | W9 | WARN | x |
 | W10 | WARN | x |
 | W11 | WARN | x |
+| W13 | WARN | x |
 | I1 | INFO | x |
 | I2 | INFO | x |
 | I3 | INFO | x |
@@ -161,6 +162,40 @@ function writeForkHonestAlignmentFixtures() {
 }
 
 describe('Health — pre-init guard', () => {
+  test('health reports pending migration and each retained recovery directory before config checks', async () => {
+    writeFile('.work/migration-receipt.json', JSON.stringify({
+      schema_version: 1, signature: 'S2-config-v1', status: 'pending',
+    }));
+    const kept = '.workspine-recovery-kept';
+    const missingNote = '.workspine-recovery-no-note';
+    const original = '.work/PROJECT_BRIEF.md';
+    const backup = `files/${original}`;
+    writeFile(`${kept}/recovery.json`, JSON.stringify({
+      firstError: 'Manifest publication failed',
+      rollbackError: 'Brief restoration failed',
+      files: [{ original, backup }],
+    }));
+    writeFile(`${kept}/${backup}`, 'original brief');
+    writeFile(`${missingNote}/files/.work/config.json`, 'legacy config');
+    const before = snapshotTree(tmpDir);
+
+    const human = await runCliAsMain(tmpDir, ['health']);
+    assert.strictEqual(human.exitCode, 1, human.output);
+    const json = await runCliAsMain(tmpDir, ['health', '--json']);
+    assert.strictEqual(json.exitCode, 1, json.output);
+    const messages = JSON.parse(json.stdout).warnings.map(({ message }) => message);
+    for (const output of [human.stdout, messages.join('\n')]) {
+      assert.match(output, /\.work\/migration-receipt\.json.*pending/i);
+      assert.ok(output.includes(kept));
+      assert.ok(output.includes('Manifest publication failed'));
+      assert.ok(output.includes(`${kept}/${backup}`));
+      assert.ok(output.includes(missingNote));
+      assert.match(output, /recovery\.json.*unavailable/i);
+      assert.ok(output.includes(`${missingNote}/files/.work/config.json`));
+    }
+    assert.deepStrictEqual(snapshotTree(tmpDir), before);
+  });
+
   test('no .planning/ → pre-init error with exit code 1', async () => {
     const result = await runCliAsMain(tmpDir, ['health']);
     assert.strictEqual(result.exitCode, 1);

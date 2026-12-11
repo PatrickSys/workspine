@@ -49,6 +49,7 @@ describe('same-parent legacy state migration', () => {
     assert.deepStrictEqual(result.receipt, JSON.parse(fs.readFileSync(path.join(work, 'migration-receipt.json'), 'utf8')));
     assert.deepStrictEqual(result.receipt, {
       schema_version: 1,
+      status: 'pending',
       signature: 'S2-config-v1',
       source: '.planning',
       destination: '.work',
@@ -71,6 +72,41 @@ describe('same-parent legacy state migration', () => {
     }), /injected receipt failure/);
     assert.strictEqual(fs.existsSync(path.join(tmp, '.work')), false);
     assert.deepStrictEqual(snapshot(legacy), before);
+  });
+
+  test('receipt publication and rename rollback preserve both thrown strings', async () => {
+    const { migrateLegacyState } = await loadMigration();
+    const legacy = writeLegacyTree(tmp);
+    assert.throws(() => migrateLegacyState(tmp, {
+      writeReceipt() { throw 'injected receipt publication failure'; },
+      rename(source, destination) {
+        if (destination === legacy) throw 'injected tree rollback failure';
+        fs.renameSync(source, destination);
+      },
+    }), {
+      name: 'AggregateError',
+      message: 'injected receipt publication failure\nCould not restore .planning/: injected tree rollback failure',
+    });
+  });
+
+  test('rename rollback and receipt restoration preserve both thrown strings', async () => {
+    const { migrateLegacyState } = await loadMigration();
+    const legacy = writeLegacyTree(tmp);
+    let receiptWrites = 0;
+    const migration = migrateLegacyState(tmp, {
+      writeReceipt(receiptPath, contents) {
+        if (++receiptWrites === 2) throw 'injected receipt restoration failure';
+        fs.writeFileSync(receiptPath, contents);
+      },
+      rename(source, destination) {
+        if (destination === legacy) throw 'injected tree rollback failure';
+        fs.renameSync(source, destination);
+      },
+    });
+    assert.throws(() => migration.rollback(() => {}), {
+      name: 'AggregateError',
+      message: 'injected tree rollback failure\ninjected receipt restoration failure',
+    });
   });
 
   test('failed atomic receipt publication cleans its temporary file and preserves a competing destination', async () => {

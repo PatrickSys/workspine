@@ -4,6 +4,14 @@ import * as fs from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 const activeJournal = new AsyncLocalStorage();
+const RECOVERY_PREFIX = '.workspine-recovery-';
+
+export function listMigrationRecoveryDirectories(root) {
+  return fs.readdirSync(root, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && entry.name.startsWith(RECOVERY_PREFIX))
+    .map((entry) => entry.name)
+    .sort();
+}
 
 // Outside migration, these operations have their ordinary filesystem behavior.
 export function withMigrationWrite(path, write, { atomic = false } = {}) {
@@ -37,7 +45,7 @@ export function mkdirSync(path, options) {
 export function createMigrationWriteJournal(root, replaceFile) {
   const entries = new Map();
   const backups = new Map();
-  const recoveryPrefix = join(root, '.workspine-recovery-');
+  const recoveryPrefix = join(root, RECOVERY_PREFIX);
   let recoveryDirectory;
   let recoveryIgnored = false;
 
