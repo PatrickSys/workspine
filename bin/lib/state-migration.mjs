@@ -89,8 +89,7 @@ function hasHistoricalGeneration(workDir, receipt) {
   if (typeof expectedHash !== 'string') return false;
   const generated = Date.parse(manifest.generatedAt);
   const migrated = Date.parse(receipt.migrated_at);
-  const now = Date.now();
-  if (!Number.isFinite(generated) || !Number.isFinite(migrated) || generated > now) return false;
+  if (!Number.isFinite(generated) || !Number.isFinite(migrated)) return false;
   const bin = lstatSync(join(workDir, 'bin'), { throwIfNoEntry: false });
   if (bin && !bin.isDirectory()) return false;
   const helperPath = join(workDir, helper);
@@ -101,8 +100,7 @@ function hasHistoricalGeneration(workDir, receipt) {
     return generated >= migrated && HISTORICAL_WORK_LAUNCHER_HASHES.has(expectedHash);
   }
   if (!launcher.isFile()) return false;
-  // An intact launcher can still prove ownership after a clock correction.
-  if (generated < migrated && migrated <= now) return false;
+  // Matching launcher bytes can verify generation across clock corrections.
   const bytes = readFileSync(helperPath);
   if (!bytes.includes('Usage: node .work/bin/gsdd.mjs ')) return false;
   if (createHash('sha256').update(bytes).digest('hex') === expectedHash) return true;

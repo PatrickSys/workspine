@@ -781,7 +781,7 @@ describe('gsdd setup facade', () => {
     assert.match(retry.output, /state already exists/);
   });
 
-  test('setup refuses a recovery directory beside an older receipt and a future manifest', async () => {
+  test('setup refuses an unverified historical migration with retained recovery files', async () => {
     writeFile(path.join(tmpDir, '.planning', 'config.json'), '{"initVersion":"v1.1"}');
     const migrated = await runCliAsMain(tmpDir, ['setup', '--migrate', '--yes']);
     assert.strictEqual(migrated.exitCode, 0, migrated.output);
@@ -790,7 +790,7 @@ describe('gsdd setup facade', () => {
     const receipt = JSON.parse(fs.readFileSync(receiptPath, 'utf8'));
     const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
     delete receipt.status;
-    manifest.generatedAt = new Date(Date.parse(receipt.migrated_at) + 10 * 60 * 1000).toISOString();
+    manifest.runtimeHelpers['bin/gsdd.mjs'] = '0'.repeat(64);
     writeFile(receiptPath, JSON.stringify(receipt));
     writeFile(manifestPath, JSON.stringify(manifest));
     writeFile(path.join(tmpDir, '.workspine-recovery-kept', 'files', 'config.json'), 'original');

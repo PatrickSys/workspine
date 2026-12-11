@@ -140,6 +140,16 @@ test('migration recovery matrix matches release repairs and refuses interrupted 
   assert.ok(Object.keys(backups(historicalBackup)).length > 0);
   assert.equal(snapshot(path.join(historicalInterrupted, MANIFEST)), null);
 
+  const clockRollback = path.join(root, 'clock-rollback');
+  fs.cpSync(historical, clockRollback, { recursive: true });
+  const clockReceipt = path.join(clockRollback, RECEIPT);
+  const clockManifest = path.join(clockRollback, MANIFEST);
+  writeJson(clockReceipt, { ...json(clockReceipt), migrated_at: '2026-12-11T12:00:00.000Z' });
+  writeJson(clockManifest, { ...json(clockManifest), generatedAt: '2026-12-11T12:00:01.000Z' });
+  assert.equal(hash(path.join(clockRollback, LAUNCHER)), json(clockManifest).runtimeHelpers['bin/gsdd.mjs']);
+  assert.equal(snapshot(path.join(clockRollback, MARKER)), null);
+  assert.deepEqual(backups(clockRollback), {});
+
   const refreshed = path.join(root, 'refreshed');
   fs.cpSync(historical, refreshed, { recursive: true });
   // #172 could refresh the manifest without promoting the statusless receipt.
@@ -177,6 +187,15 @@ test('migration recovery matrix matches release repairs and refuses interrupted 
   const refuse = ['refuse', 'refuse', 'refuse'];
   const rows = [
     { name: 'statusless receipt and original launcher', seed: historical, tag: normal },
+    {
+      name: 'statusless receipt and original launcher after the clock moves back',
+      seed: clockRollback,
+      tag: normal,
+      hook: importHook(`
+        import { mock } from 'node:test';
+        mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-11T11:00:00.000Z') });
+      `),
+    },
     { name: 'statusless receipt and deleted original launcher', seed: historical, launcher: 'missing', tag: normal },
     { name: 'statusless receipt and deleted launcher after #172 refresh', seed: refreshed, launcher: 'missing', tag: normal },
     { name: 'statusless receipt and retained backups after final manifest', seed: historicalBackup, tag: normal },
@@ -230,7 +249,7 @@ test('migration recovery matrix matches release repairs and refuses interrupted 
             const beforeMarker = snapshot(marker);
             const beforeReceipt = fs.existsSync(receipt) && json(receipt);
             const deny = row.deny && command !== 0;
-            const hook = deny ? renameHook(RECEIPT, 'deny', 'complete') : row.unreadable ? denyMarkerRead() : undefined;
+            const hook = deny ? renameHook(RECEIPT, 'deny', 'complete') : row.unreadable ? denyMarkerRead() : row.hook;
             const result = await cli(entry, args, cwd, hook);
             const outcome = expected[command];
             expectStatus(result, outcome === 'refuse' ? 1 : 0);
