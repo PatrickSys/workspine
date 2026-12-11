@@ -4,7 +4,7 @@ const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 const { isDeepStrictEqual } = require('node:util');
-const { advanceUpstream, cleanup, createTempProject, initTrackedWorkspace, runCliAsMain, withEnv } = require('./gsdd.helpers.cjs');
+const { advanceUpstream, cleanup, createTempProject, git, initTrackedWorkspace, runCliAsMain, withEnv } = require('./gsdd.helpers.cjs');
 
 const CLI_PATH = path.join(__dirname, '..', 'bin', 'gsdd.mjs');
 const RISK = 'canonical_dirty_behind_upstream';
@@ -15,7 +15,13 @@ const exempt = (reason, ...argv) => ({ classification: 'exempt', reason, argv })
 
 function commandCatalog({ promoteId, rejectId, invalidateId, planPath }) {
   const shared = {
-    'file-op': [exempt('Raw workspace utility used to rotate pause and resume checkpoints.', 'delete', '.work/.continue-here.md', '--missing', 'ok')],
+    'file-op': [
+      exempt('Rotates pause and resume checkpoints in the planning directory.', 'delete', '.work/.continue-here.md', '--missing', 'ok'),
+      guarded('copy', '.work/state.json', '.work/ROADMAP.md'),
+      guarded('regex-sub', '.work/ROADMAP.md', '.', 'x'),
+      guarded('delete', '.work/ROADMAP.md'),
+      guarded('copy', '.work/state.json', 'other/.continue-here.bak'),
+    ],
     'git-identity': [readOnly('check')],
     'lifecycle-preflight': [guarded('plan', '1', '--json'), readOnly('progress', '--json')],
     'lifecycle-transition': [guarded('plan', '--plan', planPath, '--authority', 'workflow', '--json')],
@@ -98,6 +104,74 @@ function snapshot(root) {
   return entries;
 }
 
+test('lifecycle-preflight refuses a stale nested workspace in a linked worktree', async (t) => {
+  const root = createTempProject();
+  t.after(() => cleanup(root));
+
+  await withEnv({ GSDD_UPDATE_AWARENESS: '0' }, async () => {
+    const primary = path.join(root, 'primary');
+    const nested = path.join('packages', 'app');
+    const app = path.join(primary, nested);
+    const work = path.join(app, '.work');
+    fs.mkdirSync(app, { recursive: true });
+    const init = await runCliAsMain(app, ['init', '--auto', '--tools', 'agents']);
+    assert.equal(init.exitCode, 0, init.output);
+    fs.writeFileSync(path.join(work, 'ROADMAP.md'), '# Roadmap\n\n- [ ] **Phase 1: First**\n');
+    fs.writeFileSync(path.join(work, 'state.json'), '{"current_state":"plan"}\n');
+    const firstPhase = await runCliAsMain(app, ['scaffold', 'phase', '1', 'first']);
+    assert.equal(firstPhase.exitCode, 0, firstPhase.output);
+
+    git(primary, ['init', '-b', 'main']);
+    git(primary, ['add', '-A']);
+    git(primary, ['add', '-f', path.join(nested, '.work')]);
+    git(primary, ['-c', 'user.name=Fixture', '-c', 'user.email=fixture', 'commit', '-m', 'initial']);
+    git(primary, ['branch', 'topic']);
+
+    const remote = path.join(root, 'remote.git');
+    const clone = path.join(root, 'clone');
+    git(root, ['init', '--bare', '-b', 'main', remote]);
+    git(primary, ['remote', 'add', 'origin', remote]);
+    git(primary, ['push', '-u', 'origin', 'main', 'topic']);
+    git(root, ['clone', '-b', 'topic', remote, clone]);
+    fs.writeFileSync(path.join(clone, 'upstream.txt'), 'Remote edit\n');
+    git(clone, ['add', 'upstream.txt']);
+    git(clone, ['-c', 'user.name=Fixture', '-c', 'user.email=fixture', 'commit', '-m', 'remote change']);
+    git(clone, ['push']);
+    git(primary, ['fetch', 'origin']);
+
+    const linked = path.join(root, 'linked');
+    git(primary, ['worktree', 'add', linked, 'topic']);
+    const linkedApp = path.join(linked, nested);
+    const linkedWork = path.join(linkedApp, '.work');
+    fs.appendFileSync(path.join(linkedWork, 'ROADMAP.md'), '\nLocal edit\n');
+    const statePath = path.join(linkedWork, 'state.json');
+    const before = fs.readFileSync(statePath);
+    const helperPath = path.join(linkedWork, 'bin', 'gsdd.mjs');
+
+    const preflight = spawnSync(process.execPath, [helperPath, 'lifecycle-preflight', 'plan', '1', '--json'], {
+      cwd: linkedApp,
+      encoding: 'utf8',
+    });
+    const scaffold = await runCliAsMain(linkedApp, ['scaffold', 'phase', '2', 'second']);
+    assert.equal(scaffold.exitCode, 1, scaffold.output);
+    assert.ok(scaffold.output.includes(RISK), scaffold.output);
+    assert.ifError(preflight.error);
+    assert.equal(preflight.status, 1, preflight.stderr || preflight.stdout);
+    const report = JSON.parse(preflight.stdout);
+    assert.equal(report.status, 'blocked');
+    assert.equal(report.blockers.filter((entry) => entry.code === RISK).length, 1);
+    assert.deepEqual(fs.readFileSync(statePath), before);
+
+    const controlMap = spawnSync(process.execPath, [helperPath, 'control-map', '--json'], {
+      cwd: linkedApp,
+      encoding: 'utf8',
+    });
+    assert.ifError(controlMap.error);
+    assert.equal(controlMap.status, 0, controlMap.stderr || controlMap.stdout);
+    assert.ok(JSON.parse(controlMap.stdout).risks.some((risk) => risk.code === RISK && risk.branch === 'topic'));
+  });
+});
+
 test('stale writer catalog covers public and generated helper commands', async (t) => {
   const root = createTempProject();
   t.after(() => cleanup(root));
@@ -157,6 +231,28 @@ test('stale writer catalog covers public and generated helper commands', async (
         }
       }
       assert.equal(failures.length, 0, failures.join('\n'));
+
+      const checkpoint = 'Pause checkpoint\n';
+      fs.writeFileSync(path.join(work, '.continue-here.md'), checkpoint);
+      const backup = path.join(work, '.continue-here.bak');
+      for (const args of [
+        ['copy', '.work/.continue-here.md', '.work/.continue-here.bak'],
+        ['delete', '.work/.continue-here.md'],
+      ]) {
+        const child = spawnSync(process.execPath, [helperPath, 'file-op', ...args], { cwd: root, encoding: 'utf8' });
+        assert.ifError(child.error);
+        assert.equal(child.status, 0, child.stderr || child.stdout);
+      }
+      assert.equal(fs.readFileSync(backup, 'utf8'), checkpoint);
+      assert.equal(fs.existsSync(path.join(work, '.continue-here.md')), false);
+
+      const removeBackup = spawnSync(process.execPath, [helperPath, 'file-op', 'delete', '.work/.continue-here.bak', '--missing', 'ok'], {
+        cwd: root,
+        encoding: 'utf8',
+      });
+      assert.ifError(removeBackup.error);
+      assert.equal(removeBackup.status, 0, removeBackup.stderr || removeBackup.stdout);
+      assert.equal(fs.existsSync(backup), false);
     });
   });
 });

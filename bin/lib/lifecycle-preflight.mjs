@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'fs';
 import { isAbsolute, join, relative, resolve } from 'path';
 import { output } from './cli-utils.mjs';
-import { assertFreshCheckoutForWrite, buildControlMap, resolveGitBranchDeclaration } from './control-map.mjs';
+import { assertFreshCheckoutForWrite, buildControlMap, findStaleCheckoutRisk, resolveGitBranchDeclaration } from './control-map.mjs';
 import {
   collectNativePhaseArtifacts,
   evaluateLifecycleState,
@@ -360,7 +360,12 @@ export function evaluateLifecyclePreflight({
   }
 
   if (surface === 'plan' && blockers.length === 0) {
-    persistDecisionsDigest(planningDir, { phase: normalizedPhase, digest: decisionsDigest });
+    const risk = findStaleCheckoutRisk({ workspaceRoot });
+    if (risk) {
+      blockers.push({ ...controlMapNotice(risk, stateLabel), severity: risk.severity });
+    } else {
+      persistDecisionsDigest(planningDir, { phase: normalizedPhase, digest: decisionsDigest });
+    }
   } else if (surface === 'execute') {
     warnings.push(...evaluateDecisionDispositionWarnings({
       planningDir,

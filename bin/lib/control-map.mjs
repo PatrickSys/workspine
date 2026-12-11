@@ -869,7 +869,13 @@ export function buildControlMap({
   const discovered = discoverGitWorktrees(root, { includeIgnoredPaths, includeIgnoredCount: includeIgnoredPaths });
   const annotations = loadAnnotations(root, planning, annotationPath);
   const reconciled = reconcileAnnotations(discovered.worktrees, annotations);
-  const canonical = reconciled.worktrees.find((entry) => resolve(entry.path) === root)
+  const matchingWorktree = (pathValue) => reconciled.worktrees.find((entry) => (
+    normalizeSlashes(resolve(entry.path)) === normalizeSlashes(resolve(pathValue))
+  ));
+  const exactMatch = matchingWorktree(root);
+  const gitTopLevel = exactMatch ? null : runGit(root, ['rev-parse', '--show-toplevel']);
+  const canonical = exactMatch
+    || (gitTopLevel?.ok && matchingWorktree(gitTopLevel.stdout))
     || reconciled.worktrees[0]
     || readGitWorktree(root, root, { includeIgnoredCount: true });
   const workflowState = classifyWorkflowState(planning);
