@@ -20,6 +20,21 @@ import { writeFileAtomic as replaceFileAtomically } from './atomic-write.mjs';
 
 export const WORK_DIR_NAME = STATE_DIR_NAME;
 
+export const WORK_STRUCTURE_DIRECTORIES = Object.freeze([
+  'graph', 'decisions', 'questions', 'evidence', 'focus', 'dogfood', 'handoff', 'research',
+]);
+
+export const WORK_STRUCTURE_FILES = Object.freeze([
+  '.gitignore',
+  'goal.md',
+  'state.json',
+  'questions/open.json',
+  'questions/answered.jsonl',
+  'evidence/manifest.json',
+  'graph/events.jsonl',
+  'graph/index.json',
+]);
+
 export const NEXT_STATES = Object.freeze([
   'ask_user',
   'research',
@@ -630,7 +645,7 @@ export function getWorkPaths(cwd = process.cwd()) {
 export function ensureWorkStructure(cwd = process.cwd(), { now = new Date(), rebuildIndex = true } = {}) {
   const paths = getWorkPaths(cwd);
   const created = [];
-  for (const dir of ['graph', 'decisions', 'questions', 'evidence', 'focus', 'dogfood', 'handoff', 'research']) {
+  for (const dir of WORK_STRUCTURE_DIRECTORIES) {
     const fullPath = join(paths.workDir, dir);
     if (!existsSync(fullPath)) created.push(repoRelative(paths.root, fullPath));
     ensureDir(fullPath);

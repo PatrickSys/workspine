@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, readdirSync, unlinkSync, writeFileSync, cpSync } from 'fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, readdirSync, statSync, unlinkSync, writeFileSync, cpSync } from 'fs';
 import { dirname, join, isAbsolute, relative, resolve, sep } from 'path';
 import {
   buildPlanningCliHelperEntries,
@@ -37,7 +37,7 @@ import { createAdapterRegistry } from '../adapters/index.mjs';
 import { migrateLegacyState } from './state-migration.mjs';
 import { resolveStateDir, stateAuthorityGate, MIGRATION_COMMAND } from './state-dir.mjs';
 import { resolveWorkspaceContext } from './workspace-root.mjs';
-import { ensureWorkStructure } from './work-context.mjs';
+import { ensureWorkStructure, getWorkPaths, WORK_STRUCTURE_DIRECTORIES, WORK_STRUCTURE_FILES } from './work-context.mjs';
 import { workflowId } from './workflows.mjs';
 import {
   collectGlobalInstallSpecs,
@@ -133,6 +133,40 @@ function preflightInitState(ctx, { isAuto, preselectedConfig = null }) {
   const selectedConfig = readSelectedConfig({ planningDir, isAuto, preselectedConfig });
   preflightCommitDocsOwnership(ctx.cwd, stateDirName, selectedConfig);
   return { templatePlan, selectedConfig };
+}
+
+function preflightMigrationWriteTargets({ cwd, planningDir, briefSource }) {
+  const directories = new Set(['phases', 'research', 'templates', 'templates/roles', 'bin', ...WORK_STRUCTURE_DIRECTORIES]);
+  const files = ['config.json', 'generation-manifest.json', 'migration-receipt.json', ...WORK_STRUCTURE_FILES];
+  if (briefSource) files.push('PROJECT_BRIEF.md');
+  // The brief is copied after the rename, so a source inside the moved tree would be gone by then.
+  if (briefSource && pathIsStrictlyInside(realpathSync(planningDir), realpathSync(briefSource))) {
+    const displayBrief = relative(cwd, briefSource).split(sep).join('/');
+    const displayPlanning = relative(cwd, planningDir).split(sep).join('/');
+    throw new Error(`Refusing migration: --brief ${displayBrief} is inside ${displayPlanning}/, which the migration moves. Move the brief outside ${displayPlanning}/ and retry; nothing was moved.`);
+  }
+
+  const targets = [
+    ...Array.from(directories, (path) => ({ path: join(planningDir, path), directory: true })),
+    ...files.map((path) => ({ path: join(planningDir, path), directory: false })),
+    { path: getWorkPaths(cwd).rootGoal, directory: false },
+  ];
+  for (const target of targets) {
+    const parts = relative(cwd, target.path).split(sep);
+    let currentPath = cwd;
+    for (const [index, part] of parts.entries()) {
+      currentPath = join(currentPath, part);
+      const stat = lstatSync(currentPath, { throwIfNoEntry: false });
+      if (!stat) break;
+
+      const directory = index < parts.length - 1 || target.directory;
+      if (directory ? stat.isDirectory() : stat.isFile()) continue;
+
+      const displayPath = parts.slice(0, index + 1).join('/');
+      const required = directory ? 'a directory' : 'a regular file';
+      throw new Error(`Refusing migration: ${displayPath} must be ${required}. Move it aside and retry; nothing was moved.`);
+    }
+  }
 }
 
 /**
@@ -268,8 +302,15 @@ export function createCmdInit(ctx) {
 
     if (briefFlag.value) {
       briefSource = isAbsolute(briefFlag.value) ? briefFlag.value : join(initCtx.cwd, briefFlag.value);
-      if (!existsSync(briefSource)) {
+      const briefStat = statSync(briefSource, { throwIfNoEntry: false });
+      if (!briefStat) {
         console.error(`ERROR: Brief file not found: ${briefFlag.value}`);
+        process.exitCode = 1;
+        return;
+      }
+      if (!briefStat.isFile()) {
+        const directoryDetail = briefStat.isDirectory() ? ', not a directory' : '';
+        console.error(`ERROR: Refusing --brief ${briefFlag.value}: it must be a regular file${directoryDetail}. Nothing was moved or written.`);
         process.exitCode = 1;
         return;
       }
@@ -323,6 +364,7 @@ export function createCmdInit(ctx) {
           stateDirName: initCtx.stateDirName,
         });
         preflightPlanningCliHelpersReadOnly({ ...initCtx, planningDir: state.legacyDir });
+        preflightMigrationWriteTargets({ cwd: initCtx.cwd, planningDir: state.legacyDir, briefSource });
         migrateLegacyState(initCtx.cwd);
       } catch (error) {
         console.error(`ERROR: Legacy state migration failed: ${error.message}`);

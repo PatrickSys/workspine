@@ -266,6 +266,94 @@ describe('gsdd setup facade', () => {
     }
   });
 
+  test('migration refuses destination type conflicts before moving state', async () => {
+    const setup = ['setup', '--migrate', '--yes'];
+    const init = ['init', '--migrate', '--auto', '--tools', 'agents'];
+    const regularFileMessage = /Refusing --brief .*must be a regular file/;
+    const cases = [
+      { target: '.planning/phases', type: 'file' },
+      { target: '.planning/research', type: 'file' },
+      { target: '.planning/graph', type: 'file' },
+      { target: '.planning/state.json', type: 'directory' },
+      { target: 'goal.md', type: 'junction' },
+      { target: '.planning/PROJECT_BRIEF.md', type: 'directory', brief: 'brief.md' },
+      { target: '.planning/idea.md', type: 'brief-source', brief: '.planning/idea.md' },
+      { target: '.planning', type: 'brief-tree', brief: '.planning', message: regularFileMessage },
+      { target: 'docs', type: 'brief-directory', brief: 'docs', message: regularFileMessage },
+    ];
+
+    for (const { target, type, brief, message = /Legacy state migration failed: Refusing migration:/ } of cases) {
+      const commands = brief ? [[...init, '--brief', brief]] : [setup, init];
+      for (const args of commands) {
+        const root = path.join(tmpDir, `${path.basename(target)}-${args[0]}`);
+        const legacy = path.join(root, '.planning');
+        const conflict = path.join(root, target);
+        const outside = `${root}-outside`;
+        writeFile(path.join(legacy, 'config.json'), JSON.stringify({ initVersion: 'v1.1' }));
+        writeFile(path.join(legacy, 'consumer.bin'), Buffer.from([0, 1, 13, 10, 255]));
+        if (type === 'file') writeFile(conflict, 'Keep these bytes.\n');
+        if (type === 'directory') fs.mkdirSync(conflict);
+        if (type === 'junction') {
+          fs.mkdirSync(outside);
+          fs.symlinkSync(outside, conflict, 'junction');
+        }
+        if (type === 'brief-directory') writeFile(path.join(conflict, 'brief.md'), '# Project brief\n');
+        else if (brief && type !== 'brief-tree') writeFile(path.join(root, brief), '# Project brief\n');
+        const before = snapshotTree(root);
+
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          const result = await runCliAsMain(root, args);
+          assert.strictEqual(result.exitCode, 1, result.output);
+          assert.match(result.output, message);
+          assert.ok(result.output.includes(target), result.output);
+          assert.ok(fs.existsSync(legacy), 'failed preflight must leave .planning in place');
+          assert.strictEqual(fs.existsSync(path.join(root, '.work')), false);
+          assert.deepStrictEqual(snapshotTree(root), before, 'refusal and retry must preserve every path and byte');
+          if (type === 'junction') assert.deepStrictEqual(fs.readdirSync(outside), []);
+        }
+      }
+    }
+  });
+
+  test('setup refuses to report success after an unfinished migration', async () => {
+    const receipt = {
+      schema_version: 1,
+      signature: 'S2-config-v1',
+      source: '.planning',
+      destination: '.work',
+      detected_init_version: 'v1.1',
+      pre_migration_entry_count: 1,
+      pre_migration_tree_sha256: '0'.repeat(64),
+      migrated_at: '2026-01-02T00:00:00.000Z',
+      method: 'same-parent-rename',
+    };
+    for (const [label, manifest] of [
+      ['no-manifest', null],
+      ['stale-manifest', { generatedAt: '2026-01-01T00:00:00.000Z' }],
+    ]) {
+      const root = path.join(tmpDir, label);
+      const work = path.join(root, '.work');
+      writeFile(path.join(work, 'config.json'), JSON.stringify({ initVersion: 'v1.1' }));
+      writeFile(path.join(work, 'migration-receipt.json'), JSON.stringify(receipt));
+      if (manifest) writeFile(path.join(work, 'generation-manifest.json'), JSON.stringify(manifest));
+      const before = snapshotTree(root);
+
+      const result = await runCliAsMain(root, ['setup', '--yes']);
+      assert.strictEqual(result.exitCode, 1, result.output);
+      assert.match(result.output, /did not finish/);
+      assert.doesNotMatch(result.output, /state already exists/);
+      assert.deepStrictEqual(snapshotTree(root), before);
+    }
+
+    const root = path.join(tmpDir, 'completed-migration');
+    writeFile(path.join(root, '.planning', 'config.json'), JSON.stringify({ initVersion: 'v1.1' }));
+    const migrated = await runCliAsMain(root, ['setup', '--migrate', '--yes']);
+    assert.strictEqual(migrated.exitCode, 0, migrated.output);
+    const repeat = await runCliAsMain(root, ['setup', '--yes']);
+    assert.strictEqual(repeat.exitCode, 0, repeat.output);
+    assert.match(repeat.output, /state already exists/);
+  });
+
   test('bare interactive setup defaults to this repo and recommended portable skills with one consent', async () => {
     let consentPrompts = 0;
     const result = await runPromptedSetup(tmpDir, [], {
