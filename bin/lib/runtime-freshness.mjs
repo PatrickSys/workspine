@@ -1,6 +1,7 @@
 import { existsSync, lstatSync, readFileSync } from 'fs';
 import { dirname, join } from 'path';
 import { fileURLToPath } from 'url';
+import { generatedTextMatches } from './generated-text.mjs';
 import {
   buildPlanningCliHelperEntries,
   buildPortableSkillEntries,
@@ -107,9 +108,7 @@ function compareGeneratedFile({
   // presence and file type here, leaving block validation to the writer.
   if (runtime === 'agents') return { runtime, relativePath, status: 'clean', repairCommand, owned };
 
-  const actualContent = normalizeContent(readFileSync(absolutePath, 'utf-8'));
-  const expected = normalizeContent(expectedContent);
-  if (actualContent === expected) {
+  if (generatedTextMatches(readFileSync(absolutePath), expectedContent)) {
     return {
       runtime,
       relativePath,
