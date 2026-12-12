@@ -266,6 +266,26 @@ test('retry restores a torn legacy gitignore write only for a verified prefix', 
   }
 });
 
+test('a retry preserves unrelated bytes at a completed write’s temporary path', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'workspine-scratch-retry-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const legacySource = path.join(root, 'legacy-source');
+  expectStatus(await run('git', ['clone', '--shared', '--quiet', '--branch', 'v0.27.0', REPO, legacySource], root), 0);
+  const cwd = path.join(root, 'workspace');
+  fs.mkdirSync(cwd);
+  expectStatus(await cli(path.join(legacySource, 'bin', 'gsdd.mjs'), ['init', '--auto', '--tools', 'agents'], cwd), 0);
+  expectStatus(await cli(MAIN_CLI, MIGRATE, cwd, renameHook(MANIFEST, 'after')), 73);
+  const [recovery] = Object.keys(backups(cwd));
+  const transaction = recovery.slice('.workspine-recovery-'.length);
+  const scratch = path.join(cwd, '.work', 'bin', `.gsdd.mjs.${transaction}.migration-tmp`);
+  fs.writeFileSync(scratch, 'my notes\n', { flag: 'wx' });
+  const before = snapshot(cwd);
+  const retry = await cli(MAIN_CLI, MIGRATE, cwd);
+  expectStatus(retry, 1);
+  assert.match(retry.output, /Migration output changed after interruption: .*\.gsdd\.mjs\..*\.migration-tmp/);
+  assert.deepEqual(snapshot(cwd), before);
+});
+
 test('migration recovery matrix matches release repairs and refuses interrupted migrations', { concurrency: 4 }, async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'workspine-migration-recovery-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
