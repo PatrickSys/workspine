@@ -608,6 +608,31 @@ describe('Health — WARN: missing manifest', () => {
 });
 
 describe('Health — WARN: modified template (hash mismatch)', () => {
+  test('health ignores an LF checkout of a CRLF launcher but reports a single changed byte', async () => {
+    await initWorkspace();
+    const helper = 'bin/gsdd.mjs';
+    const launcher = path.join(tmpDir, '.work', helper);
+    const manifestPath = path.join(tmpDir, '.work', 'generation-manifest.json');
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    const lf = fs.readFileSync(launcher, 'latin1').replace(/\r\n/g, '\n');
+    const crlf = lf.replace(/\n/g, '\r\n');
+    manifest.runtimeHelpers[helper] = createHash('sha256').update(crlf, 'latin1').digest('hex');
+    fs.writeFileSync(manifestPath, JSON.stringify(manifest));
+
+    for (const [contents, modified] of [
+      [lf, false],
+      [lf.replace(' ', '\r '), true],
+      [lf.replace(' ', '\xff'), true],
+      [crlf.replaceAll('\r\n', '\r\r\n'), true],
+    ]) {
+      fs.writeFileSync(launcher, contents, 'latin1');
+      const { stdout } = await runCliAsMain(tmpDir, ['health', '--json']);
+      const warnings = JSON.parse(stdout).warnings;
+      assert.strictEqual(warnings.some(({ id, message }) => id === 'W2' && message.includes(helper)), modified, stdout);
+      assert.strictEqual(fs.readFileSync(launcher, 'latin1'), contents);
+    }
+  });
+
   test('delegate file modified → W2', async () => {
     await initWorkspace();
     const delegatesDir = path.join(tmpDir, '.work', 'templates', 'delegates');

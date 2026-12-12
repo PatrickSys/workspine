@@ -636,6 +636,19 @@ export function writeManifest(planningDir, manifest) {
   writeFileAtomic(manifestPath, JSON.stringify(manifest, null, 2));
 }
 
+function matchesCheckoutHash(bytes, expectedHash) {
+  if (createHash('sha256').update(bytes).digest('hex') === expectedHash) return true;
+
+  // Git can check out either line ending. Latin-1 keeps all other bytes intact,
+  // and a stray CR before a line ending must still count as an edit.
+  const text = bytes.toString('latin1');
+  for (const ending of ['\n', '\r\n']) {
+    const normalized = text.replace(/(?<!\r)\r?\n/g, ending);
+    if (normalized !== text && createHash('sha256').update(normalized, 'latin1').digest('hex') === expectedHash) return true;
+  }
+  return false;
+}
+
 /**
  * Compare installed files vs manifest hashes.
  * Returns { modified: string[], unchanged: string[], missing: string[] }
@@ -654,8 +667,7 @@ export function detectModifications(installedDir, manifestHashes) {
       missing.push(file);
       continue;
     }
-    const currentHash = fileHash(fullPath);
-    if (currentHash === expectedHash) {
+    if (matchesCheckoutHash(readFileSync(fullPath), expectedHash)) {
       unchanged.push(file);
     } else {
       modified.push(file);
