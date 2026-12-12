@@ -407,7 +407,7 @@ function collectPhaseArtifacts(phasesDir) {
         if (artifact) artifacts.push(artifact);
         continue;
       }
-      if (entry.isDirectory() && isContainedRealPath(phasesRoot, entryPath)) {
+      if (entry.isDirectory() && !isPhaseRetentionDirectory(entry.name) && isContainedRealPath(phasesRoot, entryPath)) {
         walk(entryPath, artifactDirectory ? `${artifactDirectory}/${entry.name}` : entry.name);
       }
     }
@@ -415,6 +415,10 @@ function collectPhaseArtifacts(phasesDir) {
 
   walk(phasesDir, '');
   return artifacts.sort(compareArtifactPaths);
+}
+
+function isPhaseRetentionDirectory(name) {
+  return name.startsWith('_') || name.startsWith('.');
 }
 
 function isWithinRoot(root, candidate) {
@@ -895,7 +899,7 @@ export function collectNativePhaseArtifacts({ workspaceRoot, phasesDir } = {}) {
     for (const entry of entries) {
       const entryPath = join(dir, entry.name);
       if (entry.isDirectory()) {
-        visit(entryPath);
+        if (!isPhaseRetentionDirectory(entry.name)) visit(entryPath);
         continue;
       }
       if (!entry.isFile() || !entry.name.toLowerCase().endsWith('.md')) continue;

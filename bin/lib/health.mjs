@@ -9,7 +9,7 @@ import { isAbsolute, join, relative, resolve, sep } from 'path';
 import { readManifest, detectModifications } from './manifest.mjs';
 import { output } from './cli-utils.mjs';
 import { runTruthChecks, TRUTH_CHECK_IDS } from './health-truth.mjs';
-import { evaluateLifecycleState } from './lifecycle-state.mjs';
+import { activeRoadmapLines, evaluateLifecycleState } from './lifecycle-state.mjs';
 import {
   evaluateGlobalRuntimeFreshness,
   evaluateRuntimeFreshness,
@@ -221,7 +221,7 @@ export function buildHealthReport(ctx, healthArgs = []) {
     }
     const cwd = workspaceRoot;
     const frameworkSourceMode = isFrameworkSourceRepo(cwd);
-    const healthCheckIds = ['E1', 'E2', 'E3', 'E4', 'E5', 'E6', 'E7', 'E8', 'E9', 'W1', 'W2', 'W3', 'W4', 'W5', 'W6', ...TRUTH_CHECK_IDS, 'W13', 'I1', 'I2', 'I3'];
+    const healthCheckIds = ['E1', 'E2', 'E3', 'E4', 'E5', 'E6', 'E7', 'E8', 'E9', 'W1', 'W2', 'W3', 'W4', 'W5', 'W6', ...TRUTH_CHECK_IDS, 'W13', 'W14', 'I1', 'I2', 'I3'];
 
     // Pre-init guard
     if (!existsSync(join(planningDir, 'config.json'))) {
@@ -381,6 +381,17 @@ export function buildHealthReport(ctx, healthArgs = []) {
     const phasesDir = join(planningDir, 'phases');
     const roadmap = existsSync(roadmapPath) ? readFileSync(roadmapPath, 'utf-8') : null;
     const lifecycle = evaluateLifecycleState({ planningDir });
+
+    if (lifecycle.phases.length === 0 && [...activeRoadmapLines(roadmap)].some((line) =>
+      /^\s*\|/.test(line) && /\|\s*phase\s*\|/i.test(line)
+      || /^\s*(?:[-*]\s+\[[ x-]\]\s+(?:\*\*)?|#{3,}\s+)phase\s+\d/i.test(line))) {
+      warnings.push({
+        id: 'W14',
+        severity: 'WARN',
+        message: `${statePath(stateDirName, 'ROADMAP.md')} lists phases but contains no recognized active phase entries.`,
+        fix: 'List active phases using checklist entries such as `- [ ] **Phase 1: Foundation**`.',
+      });
+    }
 
     if (roadmap && existsSync(phasesDir)) {
       for (const phase of lifecycle.phases.filter((entry) => entry.status !== 'not_started' && !entry.hasLifecycleArtifacts)) {

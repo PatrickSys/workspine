@@ -13,6 +13,7 @@ const {
   createTempProject: createGsddTempProject,
   loadGsdd,
   runCliAsMain,
+  withEnv,
 } = require('./gsdd.helpers.cjs');
 
 function cleanup(tmpDir) {
@@ -1736,6 +1737,38 @@ describe('Phase 30 lifecycle-preflight helper', () => {
     const output = buildControlMap({ workspaceRoot: tmpDir });
 
     assert.deepStrictEqual(output.canonical_worktree.ahead_behind, { ahead: 0, behind: 1 });
+  });
+
+  test('control-map reads live Git identity in one call, including an ambiguous branch name', async () => {
+    initPreflightGitWorkspace(tmpDir);
+    git(['tag', 'main'], tmpDir);
+    const expectedBranch = git(['rev-parse', '--abbrev-ref', 'HEAD'], tmpDir);
+    const expectedHead = git(['rev-parse', 'HEAD'], tmpDir);
+    const expectedRoot = git(['rev-parse', '--show-toplevel'], tmpDir).replace(/\\/g, '/');
+    const tracePath = path.join(tmpDir, '.git', 'control-map-trace.jsonl');
+    const { buildControlMap } = await importControlMapModule();
+    const output = await withEnv({ GIT_TRACE2_EVENT: tracePath }, () => buildControlMap({ workspaceRoot: tmpDir }));
+
+    assert.strictEqual(output.canonical_worktree.branch, expectedBranch);
+    assert.strictEqual(output.canonical_worktree.head, expectedHead);
+    assert.strictEqual(output.repo_root_id, expectedRoot);
+    const identityCalls = fs.readFileSync(tracePath, 'utf8').trim().split('\n').map(JSON.parse)
+      .filter((entry) => entry.event === 'start' && entry.argv.includes('rev-parse') && entry.argv.includes('HEAD'));
+    assert.strictEqual(identityCalls.length, 1);
+
+    git(['checkout', '--detach', 'HEAD'], tmpDir);
+    assert.strictEqual(buildControlMap({ workspaceRoot: tmpDir }).canonical_worktree.branch, 'HEAD');
+  });
+
+  test('control-map keeps the Git root when the worktree has an unborn HEAD', async () => {
+    git(['init'], tmpDir);
+    const root = git(['rev-parse', '--show-toplevel'], tmpDir).replace(/\\/g, '/');
+    const { buildControlMap } = await importControlMapModule();
+    const { canonical_worktree: worktree } = buildControlMap({ workspaceRoot: tmpDir });
+    assert.strictEqual(worktree.git_valid, false);
+    assert.strictEqual(worktree.git_top_level, root);
+    assert.strictEqual(worktree.head, null);
+    assert.strictEqual(worktree.branch, null);
   });
 
   test('control-map reports checkpoint and annotation labels from the resolved .work state dir', async () => {

@@ -976,6 +976,7 @@ Implementation lives under `bin/lib/`:
 | W11 | WARN | Renderer-backed generated runtime/helper surfaces drift from current render output |
 | W12 | RETIRED | Retired session-fingerprint warning; current continuity is explicit and file-backed rather than inferred from a hidden session fingerprint |
 | W13 | WARN | A migration receipt is pending or recovery directories remain |
+| W14 | WARN | Roadmap lists phases outside archived content without recognized active phase entries |
 | I1 | INFO | Generation manifest `frameworkVersion` differs from current `FRAMEWORK_VERSION` |
 | I2 | INFO | Phase completion count from ROADMAP |
 | I3 | INFO | Which runtime/governance surfaces are installed |
