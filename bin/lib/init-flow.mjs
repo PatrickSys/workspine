@@ -1438,7 +1438,9 @@ export function documentTrackingConflict(cwd, stateDirName, { creatingWorkIgnore
   const ignore = join(cwd, '.gitignore');
   if (lstatSync(ignore, { throwIfNoEntry: false })?.isFile()) {
     const rules = readFileSync(ignore, 'utf8').split(/\r?\n/);
-    if (rules.some((line) => [stateDirName, `${stateDirName}/`, `/${stateDirName}`, `/${stateDirName}/`].includes(line))) {
+    const literals = new Set([stateDirName, `${stateDirName}/`, `/${stateDirName}`, `/${stateDirName}/`]);
+    const lastMatch = rules.findLast((line) => literals.has(line) || (line.startsWith('!') && literals.has(line.slice(1))));
+    if (literals.has(lastMatch)) {
       return `${stateDirName}/ is already ignored but commitDocs is true.`;
     }
   }

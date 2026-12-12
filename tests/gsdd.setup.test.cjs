@@ -217,6 +217,24 @@ describe('gsdd setup facade', () => {
     assert.strictEqual(ignored.status, 1, ignored.stdout + ignored.stderr);
   });
 
+  test('setup outside Git honors the last literal workspace ignore rule', async () => {
+    await withEnv({ GIT_CEILING_DIRECTORIES: path.dirname(tmpDir) }, async () => {
+      const ignore = path.join(tmpDir, '.gitignore');
+      writeFile(ignore, '!/.work/\n/.work/\n');
+      const before = snapshotTree(tmpDir);
+      const refused = await runCliAsMain(tmpDir, ['setup', '--yes']);
+      assert.strictEqual(refused.exitCode, 1, refused.output);
+      assert.match(refused.stderr, /ignored.*commitDocs/);
+      assert.deepStrictEqual(snapshotTree(tmpDir), before);
+
+      writeFile(ignore, '/.work/\n!/.work/\n');
+      const setup = await runCliAsMain(tmpDir, ['setup', '--yes']);
+      assert.strictEqual(setup.exitCode, 0, setup.output);
+      const config = JSON.parse(fs.readFileSync(path.join(tmpDir, '.work/config.json')));
+      assert.strictEqual(config.commitDocs, true);
+    });
+  });
+
   test('fresh setup stops before writes on permission errors and can retry', async (t) => {
     if (process.platform === 'win32' || process.getuid?.() === 0) return t.skip('requires non-root POSIX permissions');
     for (const target of ['.gitignore', '.agents']) {
