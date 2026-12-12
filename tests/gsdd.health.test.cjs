@@ -635,6 +635,30 @@ describe('Health — WARN: missing manifest', () => {
 });
 
 describe('Health — WARN: modified template (hash mismatch)', () => {
+  test('health reports W2 for CRLF in the POSIX wrapper shebang or the whole script', async () => {
+    const init = await runCliAsMain(tmpDir, ['init', '--auto', '--tools', 'agents']);
+    assert.strictEqual(init.exitCode, 0, init.output);
+    const wrapper = path.join(tmpDir, '.work', 'bin', 'gsdd');
+    const manifestPath = path.join(tmpDir, '.work', 'generation-manifest.json');
+    const manifest = fs.readFileSync(manifestPath);
+    const lf = fs.readFileSync(wrapper, 'utf8');
+    assert.ok(lf.startsWith('#!') && !lf.includes('\r'));
+
+    for (const [contents, modified] of [
+      [lf, false],
+      [lf.replace('\n', '\r\n'), true],
+      [lf.replaceAll('\n', '\r\n'), true],
+    ]) {
+      if (modified) fs.writeFileSync(wrapper, contents);
+      fs.accessSync(wrapper, fs.constants.X_OK);
+      const { stdout } = await runCliAsMain(tmpDir, ['health', '--json']);
+      const warnings = JSON.parse(stdout).warnings;
+      assert.strictEqual(warnings.some(({ id, message }) => id === 'W2' && message.includes('(bin/gsdd)')), modified, stdout);
+      assert.strictEqual(fs.readFileSync(wrapper, 'utf8'), contents);
+      assert.deepStrictEqual(fs.readFileSync(manifestPath), manifest);
+    }
+  });
+
   test('health ignores an LF checkout of a CRLF launcher but reports a single changed byte', async () => {
     await initWorkspace();
     const helper = 'bin/gsdd.mjs';

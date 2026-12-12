@@ -636,8 +636,11 @@ export function writeManifest(planningDir, manifest) {
   writeFileAtomic(manifestPath, JSON.stringify(manifest, null, 2));
 }
 
-function matchesCheckoutHash(bytes, expectedHash) {
+function matchesCheckoutHash(file, bytes, expectedHash) {
   if (createHash('sha256').update(bytes).digest('hex') === expectedHash) return true;
+
+  // In the POSIX wrapper, a CR can become part of the interpreter name or a shell argument.
+  if (file === 'bin/gsdd') return false;
 
   // Git can check out either line ending. Latin-1 keeps all other bytes intact,
   // and a stray CR before a line ending must still count as an edit.
@@ -667,7 +670,7 @@ export function detectModifications(installedDir, manifestHashes) {
       missing.push(file);
       continue;
     }
-    if (matchesCheckoutHash(readFileSync(fullPath), expectedHash)) {
+    if (matchesCheckoutHash(file, readFileSync(fullPath), expectedHash)) {
       unchanged.push(file);
     } else {
       modified.push(file);
