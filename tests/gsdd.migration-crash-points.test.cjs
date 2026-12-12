@@ -30,18 +30,27 @@ function run(command, args, cwd, preload) {
   });
 }
 
-function cli(args, cwd, stopAfter) {
-  const preload = stopAfter === undefined ? undefined : `
-    import { writeSync } from 'node:fs';
+async function cli(args, cwd, stopAfter) {
+  if (stopAfter === undefined) return run(process.execPath, [CLI, ...args], cwd);
+  // Synchronous writes to a full stdout pipe can throw EAGAIN inside the
+  // migration. Keep the trace outside the workspace and visible after SIGKILL.
+  const trace = `${cwd}.mutations`;
+  const preload = `
+    import { openSync, writeFileSync } from 'node:fs';
     import { relative } from 'node:path';
     import { setMigrationMutationObserverForTest } from ${JSON.stringify(SEAM)};
+    const fd = openSync(${JSON.stringify(trace)}, 'wx');
     let count = 0;
     setMigrationMutationObserverForTest((operation, target) => {
-      writeSync(1, '\\n' + ${JSON.stringify(POINT)} + (++count) + ' ' + operation + ' ' + relative(process.cwd(), target) + '\\n');
+      writeFileSync(fd, ${JSON.stringify(POINT)} + (++count) + ' ' + operation + ' ' + relative(process.cwd(), target) + '\\n');
       if (count === ${stopAfter}) process.kill(process.pid, 'SIGKILL');
     });
   `;
-  return run(process.execPath, [CLI, ...args], cwd, preload);
+  const result = await run(process.execPath, [CLI, ...args], cwd, preload);
+  assert.ok(fs.existsSync(trace), result.output);
+  const mutations = fs.readFileSync(trace, 'utf8').split('\n').filter((line) => line.startsWith(POINT));
+  fs.unlinkSync(trace);
+  return { ...result, mutations };
 }
 
 function legacyEntries(root, directory = root) {
@@ -130,7 +139,7 @@ test('every migration filesystem mutation can be followed by documented recovery
   const full = await cli(MIGRATE, baseline, 0);
   assert.equal(full.status, 0, full.output);
   assertComplete(baseline, full, original);
-  const mutations = full.output.split('\n').filter((line) => line.startsWith(POINT));
+  const { mutations } = full;
   for (const checkpoint of [
     'mkdirSync .workspine-migration-pending.json',
     'fsyncSync .workspine-migration-pending.json/.record.json.atomic-tmp',
@@ -154,7 +163,7 @@ test('every migration filesystem mutation can be followed by documented recovery
     try {
       const stopped = await cli(MIGRATE, workspace, n);
       assert.equal(stopped.signal, 'SIGKILL', stopped.output);
-      const observed = stopped.output.split('\n').filter((line) => line.startsWith(POINT));
+      const observed = stopped.mutations;
       assert.equal(observed.length, n);
       assert.equal(mutationShape(observed.at(-1)), mutationShape(mutation));
       assert.doesNotMatch(stopped.output, /Setup complete|Repository update complete|state already exists/);
