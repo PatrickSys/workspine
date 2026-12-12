@@ -627,9 +627,6 @@ export function createCmdInit(ctx) {
     generateOpenStandardSkills(initCtx.cwd, initCtx.workflows, { stateDirName });
     console.log('  - generated open-standard skills (.agents/skills/work-*)');
 
-    const runtimeGeneration = generatePlanningCliHelpers(initCtx, helperPlan);
-    console.log(`  - generated local workflow helpers (${stateDirName}/bin/gsdd*)`);
-
     const continuity = ensureWorkStructure(initCtx.cwd, {
       rebuildIndex: !existed,
     });
@@ -643,10 +640,10 @@ export function createCmdInit(ctx) {
       console.log(`  - ${adapter.summary('generated')}`);
     }
 
-    const manifest = buildManifest({
+    publishPlanningCliHelpers(initCtx, helperPlan, (runtimeHelperPaths) => buildManifest({
       planningDir,
       frameworkVersion: ctx.frameworkVersion,
-      runtimeHelperPaths: runtimeGeneration.runtimeHelperPaths,
+      runtimeHelperPaths,
       templateOwnership: templatePlan?.ownership ?? explicitTemplateOwnership(initCtx),
       adapterOwnership: buildAdapterOwnership({
         cwd: initCtx.cwd,
@@ -656,10 +653,9 @@ export function createCmdInit(ctx) {
         selectedPlatforms: interactiveSession.adapterTargets,
       }),
       adapterInventory: getLocalAdapterInventory(initCtx.adapters, initCtx.workflows),
-    });
-    applyObsoleteRuntimeHelperCleanup(planningDir, runtimeGeneration.obsoleteRuntimeHelpers);
-    writeManifest(planningDir, manifest);
+    }));
     if (recovery.historicalRepair) recordHistoricalMigrationCompletion(planningDir, { receipt: 'historical' });
+    console.log(`  - generated local workflow helpers (${stateDirName}/bin/gsdd*)`);
     console.log('  - wrote generation manifest');
     return selectedConfig;
   }
@@ -749,7 +745,6 @@ export function createCmdUpdate(ctx) {
     }
 
     let updated = false;
-    let runtimeGeneration = null;
     let helperPlan;
 
     let templateOwnership = null;
@@ -805,13 +800,9 @@ export function createCmdUpdate(ctx) {
       updated = true;
     }
 
-    if (existsSync(planningDir)) {
-      if (isDry) {
-        console.log(`  - would update local workflow helpers (${stateDirName}/bin/gsdd*)`);
-      } else {
-        runtimeGeneration = generatePlanningCliHelpers(ctx, helperPlan);
-      }
-      updated = true;
+    const updateHelpers = existsSync(planningDir);
+    if (updateHelpers && isDry) {
+      console.log(`  - would update local workflow helpers (${stateDirName}/bin/gsdd*)`);
     }
 
     for (const adapter of adaptersToUpdate) {
@@ -825,34 +816,29 @@ export function createCmdUpdate(ctx) {
       updated = true;
     }
 
-    if (!updated) {
+    if (!updated && !updateHelpers) {
       console.log('  - no adapters found to update (run `npx -y workspine init` first; globally installed users can run `workspine init`)');
       if (isDry) console.log('\nDry run complete. No files were written.\n');
       else printRepoUpdateBoundary(ctx);
     } else if (isDry) {
       console.log('\nDry run complete. No files were written.\n');
     } else {
-      if (runtimeGeneration) {
-        const manifest = buildUpdateManifest({
+      if (updateHelpers) {
+        publishPlanningCliHelpers(ctx, helperPlan, (runtimeHelperPaths) => buildUpdateManifest({
           planningDir,
           frameworkVersion: ctx.frameworkVersion,
           updateTemplates: doTemplates,
-          runtimeHelperPaths: runtimeGeneration.runtimeHelperPaths,
+          runtimeHelperPaths,
           templateOwnership,
           adapterOwnership: buildAdapterOwnership({
             cwd: ctx.cwd,
             planningDir,
             targets: localAdapterTargets,
-            existingManifest: existingManifest,
-          selectedPlatforms: platforms,
+            existingManifest,
+            selectedPlatforms: platforms,
           }),
           adapterInventory: getLocalAdapterInventory(ctx.adapters, ctx.workflows),
-        });
-        if (manifest) {
-          if (historicalPruningPlan) applyHistoricalAdapterPruning(historicalPruningPlan);
-          applyObsoleteRuntimeHelperCleanup(planningDir, runtimeGeneration.obsoleteRuntimeHelpers);
-          writeManifest(planningDir, manifest);
-        }
+        }), historicalPruningPlan);
       }
       printRepoUpdateBoundary(ctx);
     }
@@ -882,7 +868,24 @@ function generateOpenStandardSkills(cwd, workflows, { stateDirName = '.work' } =
   }
 }
 
-function generatePlanningCliHelpers({ packageName, packageVersion, planningDir, stateDirName = '.work' }, helperPlan) {
+// Publish helpers last. Until the manifest is saved, a new helper would look
+// like a consumer file on retry. Only undo our own unchanged exclusive creates.
+function publishPlanningCliHelpers(ctx, helperPlan, makeManifest, historicalPruningPlan) {
+  const created = [];
+  try {
+    const generation = generatePlanningCliHelpers(ctx, helperPlan, created);
+    const manifest = makeManifest(generation.runtimeHelperPaths);
+    if (!manifest) return;
+    if (historicalPruningPlan) applyHistoricalAdapterPruning(historicalPruningPlan);
+    removeUnchangedRuntimeHelpers(ctx.planningDir, generation.obsoleteRuntimeHelpers);
+    writeManifest(ctx.planningDir, manifest);
+  } catch (error) {
+    removeUnchangedRuntimeHelpers(ctx.planningDir, created, 'unrecorded');
+    throw error;
+  }
+}
+
+function generatePlanningCliHelpers({ packageName, packageVersion, planningDir, stateDirName = '.work' }, helperPlan, created) {
   const entries = buildPlanningCliHelperEntries({
     packageName,
     packageVersion,
@@ -902,8 +905,17 @@ function generatePlanningCliHelpers({ packageName, packageVersion, planningDir, 
       refuseGeneratedRuntimeHelperWrite(entry.relativePath, 'file changed since preflight');
     }
     writeGeneratedText(absolutePath, entry.content, { flag: previousHash ? 'w' : 'wx' });
-    if (!absolutePath.endsWith('.cmd')) {
-      chmodSync(absolutePath, 0o755);
+    try {
+      if (!absolutePath.endsWith('.cmd')) chmodSync(absolutePath, 0o755);
+    } finally {
+      // chmod changes ctime, which is part of the identity checked on cleanup.
+      if (!previousHash) created.push({
+        relativePath: entry.relativePath,
+        absolutePath,
+        expectedHash: createHash('sha256').update(entry.content).digest('hex'),
+        realTarget: realpathSync(absolutePath),
+        identity: fileIdentity(lstatSync(absolutePath)),
+      });
     }
   }
 
@@ -1174,9 +1186,9 @@ function sameFileIdentity(left, right) {
     && left.ctimeMs === right.ctimeMs;
 }
 
-function warnPreservedRuntimeHelper(relativePath, reason) {
+function warnPreservedRuntimeHelper(relativePath, reason, kind = 'obsolete') {
   const displayPath = String(relativePath).replace(/[\r\n]+/g, '?');
-  console.log(`  - WARN: obsolete runtime helper ${displayPath} ${reason}; preserving it`);
+  console.log(`  - WARN: ${kind} runtime helper ${displayPath} ${reason}; preserving it`);
 }
 
 function planObsoleteRuntimeHelperCleanup(planningDir, entries, runtimeContext) {
@@ -1246,7 +1258,7 @@ function planObsoleteRuntimeHelperCleanup(planningDir, entries, runtimeContext) 
   return candidates;
 }
 
-function applyObsoleteRuntimeHelperCleanup(planningDir, candidates) {
+function removeUnchangedRuntimeHelpers(planningDir, candidates, kind = 'obsolete') {
   if (candidates.length === 0) return;
 
   let runtimeContext;
@@ -1254,7 +1266,7 @@ function applyObsoleteRuntimeHelperCleanup(planningDir, candidates) {
     runtimeContext = managedRuntimeContext(planningDir);
   } catch {
     for (const candidate of candidates) {
-      warnPreservedRuntimeHelper(candidate.relativePath, 'runtime root changed before removal');
+      warnPreservedRuntimeHelper(candidate.relativePath, 'runtime root changed before removal', kind);
     }
     return;
   }
@@ -1271,13 +1283,13 @@ function applyObsoleteRuntimeHelperCleanup(planningDir, candidates) {
         && sameFileIdentity(fileIdentity(stat), candidate.identity)
         && fileHash(candidate.absolutePath) === candidate.expectedHash;
       if (!unchanged) {
-        warnPreservedRuntimeHelper(candidate.relativePath, 'changed before removal');
+        warnPreservedRuntimeHelper(candidate.relativePath, 'changed before removal', kind);
         continue;
       }
       unlinkSync(candidate.absolutePath);
-      console.log(`  - removed obsolete runtime helper ${candidate.relativePath}`);
+      console.log(`  - removed ${kind} runtime helper ${candidate.relativePath}`);
     } catch {
-      warnPreservedRuntimeHelper(candidate.relativePath, 'changed or could not be removed safely');
+      warnPreservedRuntimeHelper(candidate.relativePath, 'changed or could not be removed safely', kind);
     }
   }
 }
