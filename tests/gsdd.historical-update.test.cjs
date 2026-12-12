@@ -183,6 +183,7 @@ describe('historical repository update bridge', () => {
     const cwd = setup035(3);
     const work = path.join(cwd, '.work');
     const helper = path.join(work, 'bin/lib/migration-writes.mjs');
+    const before = snapshotTree(cwd);
     fs.chmodSync(work, 0o555);
     try {
       const failed = updateFixture(cwd);
@@ -192,6 +193,8 @@ describe('historical repository update bridge', () => {
       fs.chmodSync(work, 0o755);
     }
     assert.ok(!fs.existsSync(helper), 'no unowned helper should survive a failed manifest write');
+    requireSuccess(run(path.join(work, 'bin/gsdd'), ['next'], { cwd }), 'installed next before retrying update');
+    assert.deepStrictEqual(snapshotTree(cwd), before);
     requireSuccess(updateFixture(cwd), 'retry after restoring manifest write access');
     assert.ok(fs.existsSync(helper));
   });
