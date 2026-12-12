@@ -184,6 +184,29 @@ describe('gsdd setup facade', () => {
     assert.ok(health.warnings.some(({ message }) => /ignored.*commitDocs/.test(message)));
   });
 
+  test('fresh setup accounts for the planned goal.md Git exception', async () => {
+    execFileSync('git', ['init', '-q'], { cwd: tmpDir });
+    writeFile(path.join(tmpDir, '.gitignore'), '/.work/goal.md\n');
+    const setup = await runCliAsMain(tmpDir, ['setup', '--yes']);
+    assert.strictEqual(setup.exitCode, 0, setup.output);
+    const docs = ['.work/goal.md', '.work/config.json', '.work/ROADMAP.md'];
+    const ignored = spawnSync('git', ['check-ignore', '--', ...docs], { cwd: tmpDir, encoding: 'utf8' });
+    assert.strictEqual(ignored.status, 1, ignored.stdout + ignored.stderr);
+    const health = async () => JSON.parse((await runCliAsMain(tmpDir, ['health', '--json'])).stdout);
+    assert.strictEqual((await health()).status, 'healthy');
+
+    // Health must use the rules on disk, even when the local exception is gone.
+    const local = path.join(tmpDir, '.work/.gitignore');
+    fs.unlinkSync(local);
+    assert.ok((await health()).warnings.some(({ id, message }) => id === 'W14' && message.includes('goal.md')));
+    writeFile(local, '# keep existing rules\n');
+    const before = snapshotTree(tmpDir);
+    const init = await runCliAsMain(tmpDir, ['init', '--auto', '--tools', 'claude']);
+    assert.strictEqual(init.exitCode, 1, init.output);
+    assert.match(init.stderr, /ignored.*goal\.md/);
+    assert.deepStrictEqual(snapshotTree(tmpDir), before);
+  });
+
   test('fresh setup stops before writes on permission errors and can retry', async (t) => {
     if (process.platform === 'win32' || process.getuid?.() === 0) return t.skip('requires non-root POSIX permissions');
     for (const target of ['.gitignore', '.agents']) {

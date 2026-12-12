@@ -1382,10 +1382,15 @@ function readSelectedConfig({ planningDir, isAuto, preselectedConfig }) {
   return buildDefaultConfig({ autoAdvance: isAuto });
 }
 
-export function documentTrackingConflict(cwd, stateDirName) {
-  // Check paths that may not exist yet. Git resolves anchored patterns,
-  // wildcards, repository excludes, negations and already tracked files.
-  const paths = ['goal.md', 'config.json', 'ROADMAP.md'].map((file) => `${stateDirName}/${file}`);
+export function documentTrackingConflict(cwd, stateDirName, { creatingWorkIgnore = false } = {}) {
+  // The new workspace ignore file has !goal.md. It overrides exclusions of
+  // that file, but Git cannot read it if the directory itself is excluded.
+  // No such exception exists for config.json or ROADMAP.md.
+  const paths = [
+    creatingWorkIgnore ? stateDirName : `${stateDirName}/goal.md`,
+    `${stateDirName}/config.json`,
+    `${stateDirName}/ROADMAP.md`,
+  ];
   const result = spawnSync('git', ['check-ignore', '--', ...paths], { cwd, encoding: 'utf8', windowsHide: true });
   if (result.status === 1) return null;
   if (result.status === 0) {
@@ -1405,7 +1410,9 @@ export function documentTrackingConflict(cwd, stateDirName) {
 
 function preflightCommitDocsOwnership(cwd, stateDirName, config) {
   if (!config?.commitDocs) return;
-  const conflict = documentTrackingConflict(cwd, stateDirName);
+  const conflict = documentTrackingConflict(cwd, stateDirName, {
+    creatingWorkIgnore: !lstatSync(join(cwd, stateDirName, '.gitignore'), { throwIfNoEntry: false }),
+  });
   if (conflict) throw new Error(`Refusing init: ${conflict} Remove the matching ignore rule manually, then retry.`);
 }
 
