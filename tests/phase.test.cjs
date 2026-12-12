@@ -451,6 +451,22 @@ describe('Phase 18 deterministic CLI mechanics', () => {
     assert.strictEqual(fs.readFileSync(roadmap, 'utf8'), openArchive + '- [-] **Phase 02: Live**\n');
   });
 
+  test('phase-status edits only the live phase outside a roadmap list-item fence', async () => {
+    const roadmap = path.join(tmpDir, '.work', 'ROADMAP.md');
+    for (const example of [
+      '- ~~~md\n  - [ ] **Phase 01: Example**\n  ~~~\n\n',
+      '1. ```md\n   - [ ] **Phase 01: Example**\n     ```\n\n',
+      '- ~~~md\n  - [ ] **Phase 01: Example**\n\n',
+    ]) {
+      fs.writeFileSync(roadmap, example + '- [ ] **Phase 01: Live**\n');
+
+      const result = await runCliAsMain(tmpDir, ['phase-status', '01', 'in_progress', '--no-update-notice']);
+      assert.strictEqual(result.exitCode, 0, result.output);
+      assert.strictEqual(fs.readFileSync(roadmap, 'utf8'), example + '- [-] **Phase 01: Live**\n');
+      assert.strictEqual(JSON.parse(result.output).changed, true);
+    }
+  });
+
   test('phase-status updates overview and matching Phase Details status together', async () => {
     const roadmapPath = path.join(tmpDir, '.work', 'ROADMAP.md');
     fs.writeFileSync(

@@ -200,14 +200,17 @@ function normalizePhaseStatus(marker) {
 export function* markdownLinesOutsideFences(content) {
   let fence = null;
   for (const line of normalizeContent(content).split('\n')) {
-    const marker = line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
+    // A nonblank line outside the list item's indentation ends its fence.
+    if (fence?.indent && !line.startsWith(' '.repeat(fence.indent)) && line.trim()) fence = null;
+    const indent = fence ? fence.indent : (line.match(LIST_ITEM_PREFIX_RE)?.[0].length || 0);
+    const marker = line.slice(indent).match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
     if (fence) {
-      if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && !marker[2].trim()) {
+      if (marker && marker[1][0] === fence.marker[0] && marker[1].length >= fence.marker.length && !marker[2].trim()) {
         fence = null;
       }
       yield null;
     } else if (marker && (marker[1][0] !== '`' || !marker[2].includes('`'))) {
-      fence = marker[1];
+      fence = { marker: marker[1], indent };
       yield null;
     } else {
       yield line;
