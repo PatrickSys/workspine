@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'crypto';
-import { lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'fs';
+import { lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'fs';
 import { hostname } from 'os';
 import { basename, isAbsolute, join, relative, resolve, sep } from 'path';
 import { isDeepStrictEqual } from 'util';
@@ -90,7 +90,7 @@ function migrationReceiptStatus(workDir, receipt) {
 function hasHistoricalGeneration(workDir, receipt) {
   // A manifest-owned .work launcher is evidence of the final generation pass.
   const helper = 'bin/gsdd.mjs';
-  if (!lstatSync(join(workDir, 'generation-manifest.json'), { throwIfNoEntry: false })?.isFile()) return false;
+  if (!statSync(join(workDir, 'generation-manifest.json'), { throwIfNoEntry: false })?.isFile()) return false;
   const manifest = readManifest(workDir);
   const expectedHash = manifest?.runtimeHelpers?.[helper];
   if (typeof expectedHash !== 'string') return false;

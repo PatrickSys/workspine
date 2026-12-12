@@ -265,6 +265,7 @@ test('migration recovery matrix matches release repairs and refuses interrupted 
   const refuse = ['refuse', 'refuse', 'refuse'];
   const rows = [
     { name: 'statusless receipt and original launcher', seed: historical, tag: normal },
+    { name: 'statusless receipt and symlinked generation manifest', seed: historical, manifest: 'symlink', tag: normal },
     {
       name: 'statusless receipt and original launcher after the clock moves back',
       seed: clockRollback,
@@ -347,6 +348,10 @@ test('migration recovery matrix matches release repairs and refuses interrupted 
               writeJson(manifest, value);
             }
             if (row.manifest === 'predates') writeJson(manifest, { ...json(manifest), generatedAt: '2000-01-01T00:00:00.000Z' });
+            if (row.manifest === 'symlink') {
+              fs.renameSync(manifest, path.join(cwd, '.work', 'manifest-target.json'));
+              fs.symlinkSync('manifest-target.json', manifest, 'file');
+            }
             const standalone = row.marker === 'standalone' && fs.readFileSync(path.join(marker, 'record.json'));
             if (row.marker) fs.rmSync(marker, { recursive: true, force: true });
             if (standalone) fs.writeFileSync(marker, standalone);
@@ -425,6 +430,9 @@ test('migration recovery matrix matches release repairs and refuses interrupted 
             }
 
             assert.deepEqual(fs.readFileSync(path.join(cwd, '.work', 'consumer.bin')), CANARY);
+            if (row.manifest === 'symlink') {
+              assert.equal(hash(path.join(cwd, '.work', 'manifest-target.json')), hash(path.join(row.seed, MANIFEST)));
+            }
             assert.deepEqual(backups(cwd), beforeBackups);
             if (cliName === 'main' && row.removeMarker) {
               assert.equal(snapshot(marker), null);
