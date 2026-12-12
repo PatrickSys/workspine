@@ -103,6 +103,10 @@ function compareGeneratedFile({
     };
   }
 
+  // The consumer owns the text around the governance block. Only check
+  // presence and file type here, leaving block validation to the writer.
+  if (runtime === 'agents') return { runtime, relativePath, status: 'clean', repairCommand, owned };
+
   const actualContent = normalizeContent(readFileSync(absolutePath, 'utf-8'));
   const expected = normalizeContent(expectedContent);
   if (actualContent === expected) {
@@ -472,6 +476,14 @@ export function collectExpectedRuntimeSurfaceGroups({ cwd = process.cwd(), workf
       })),
     },
     {
+      runtime: 'agents',
+      label: 'root governance',
+      root: 'AGENTS.md',
+      repairCommand: 'npx -y workspine update',
+      missingRepairCommand: 'npx -y workspine init --tools agents',
+      entries: [{ relativePath: 'AGENTS.md' }],
+    },
+    {
       runtime: 'claude',
       label: 'Claude Code native surfaces',
       root: '.claude',
@@ -516,7 +528,8 @@ export function evaluateRuntimeFreshness({ cwd = process.cwd(), workflows = [] }
   const groups = collectExpectedRuntimeSurfaceGroups({ cwd, workflows }).map((group) => {
     const selectionManifest = ownershipManifest ?? manifest;
     const nativeRuntime = ['claude', 'opencode', 'codex'].includes(group.runtime);
-    const explicitSelection = nativeRuntime && Array.isArray(selectionManifest?.adapterSelection);
+    const explicitSelection = (nativeRuntime || group.runtime === 'agents')
+      && Array.isArray(selectionManifest?.adapterSelection);
     const manifestSelected = group.runtime !== 'workspace-helper' && (
       group.entries.some((entry) => localTargetOwned(
         selectionManifest,
@@ -526,10 +539,9 @@ export function evaluateRuntimeFreshness({ cwd = process.cwd(), workflows = [] }
       ))
       || (explicitSelection && selectionManifest.adapterSelection.includes(group.runtime))
     );
-    const optional = ['claude', 'opencode', 'codex'].includes(group.runtime);
     const installed = group.runtime === 'workspace-helper'
       ? existsSync(state.dir)
-      : manifestSelected || (!explicitSelection && existsSync(join(cwd, group.root)));
+      : manifestSelected || (!explicitSelection && group.runtime !== 'agents' && existsSync(join(cwd, group.root)));
     const comparisons = installed
       ? group.entries.map((entry) => compareGeneratedFile({
         cwd,
@@ -539,7 +551,7 @@ export function evaluateRuntimeFreshness({ cwd = process.cwd(), workflows = [] }
         owned: localTargetOwned(ownershipManifest, state.name, group.runtime, entry.relativePath),
         repairCommand: group.repairCommand,
         missingRepairCommand: group.missingRepairCommand,
-      })).filter((entry) => !optional || manifestSelected || entry.status !== 'unowned-missing')
+      })).filter((entry) => !nativeRuntime || manifestSelected || entry.status !== 'unowned-missing')
       : [];
 
     const stale = comparisons.filter((entry) => entry.status === 'stale');
