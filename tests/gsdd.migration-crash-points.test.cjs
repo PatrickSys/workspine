@@ -136,11 +136,16 @@ test('every migration filesystem mutation can be followed by documented recovery
     'fsyncSync .workspine-migration-pending.json/.record.json.atomic-tmp',
     'renameSync .work',
     'renameSync .work/migration-receipt.json',
-    'writeFileSync .work/bin/gsdd.mjs',
+    'openSync .work/bin/.gsdd.mjs.transaction.migration-tmp',
+    'writeFileSync .work/bin/.gsdd.mjs.transaction.migration-tmp',
+    'fsyncSync .work/bin/.gsdd.mjs.transaction.migration-tmp',
+    'renameSync .work/bin/gsdd.mjs',
     'renameSync .work/generation-manifest.json',
   ]) {
     assert.ok(mutations.some((line) => mutationShape(line).endsWith(` ${checkpoint}`)), `Missing mutation for ${checkpoint}`);
   }
+
+  assert.ok(!mutations.some((line) => line.endsWith(' writeFileSync .work/bin/gsdd.mjs')));
 
   await Promise.all(mutations.map((mutation, index) => t.test(mutation, async () => {
     const n = index + 1;

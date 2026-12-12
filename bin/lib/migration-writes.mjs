@@ -7,7 +7,6 @@ const activeJournal = new AsyncLocalStorage();
 const RECOVERY_PREFIX = '.workspine-recovery-';
 const ORIGINALS_PREFIX = '.workspine-migration-originals-';
 const CHANGE_LOG = 'changes.jsonl';
-const EMPTY_FILE_HASH = createHash('sha256').digest('hex');
 const FILE_HASH = /^[a-f0-9]{64}$/;
 let mutationObserver;
 
@@ -97,16 +96,15 @@ function hash(bytes) {
 }
 
 export function writeFileSync(path, bytes, ...args) {
-  return withMigrationWrite(path, () => mutate('writeFileSync', path, bytes, ...args), {
-    expected: () => hash(bytes),
-  });
+  const journal = activeJournal.getStore();
+  if (journal) return journal.replace(path, bytes);
+  return mutate('writeFileSync', path, bytes, ...args);
 }
 
 export function cpSync(source, destination, ...args) {
-  return withMigrationWrite(destination, () =>
-    migrationMutation('cpSync', destination, () => fs.cpSync(source, destination, ...args)), {
-    expected: () => hash(fs.readFileSync(source)),
-  });
+  const journal = activeJournal.getStore();
+  if (journal) return journal.replace(destination, fs.readFileSync(source), fs.statSync(source).mode);
+  return migrationMutation('cpSync', destination, () => fs.cpSync(source, destination, ...args));
 }
 
 export function chmodSync(path, mode) {
@@ -130,6 +128,7 @@ export function mkdirSync(path, options) {
 // unchanged generated file never enters the journal, regardless of its mode.
 export function createMigrationWriteJournal(root, replaceFile) {
   const entries = new Map();
+  const temporaryFile = {};
   const backups = new Map();
   let recoveryDirectory;
   let recoveryCreated = false;
@@ -222,6 +221,16 @@ export function createMigrationWriteJournal(root, replaceFile) {
 
   const journal = {
     tempPath,
+    replace(path, bytes, mode) {
+      return journal.write(path, (stat) => {
+        // Rename only requires directory access. Keep the old writer's refusal
+        // to overwrite a read-only destination.
+        if (stat) fs.accessSync(path, fs.constants.W_OK);
+        return activeJournal.exit(() => replaceFile(path, bytes, {
+          tempPath: tempPath(path), mode: mode ?? stat?.mode,
+        }));
+      }, true, () => hash(bytes));
+    },
     write(path, operation, atomic, expected) {
       path = resolve(path);
       missingDirectories(dirname(path));
@@ -232,8 +241,7 @@ export function createMigrationWriteJournal(root, replaceFile) {
       // In-place writes may have changed bytes even if they throw. An atomic
       // replacement or unlink only changes the destination on success.
       if (!atomic) entries.set(path, entry);
-      const result = operation();
-      entry.replaced ||= atomic;
+      const result = operation(stat);
       entries.set(path, entry);
       return result;
     },
@@ -274,6 +282,7 @@ export function createMigrationWriteJournal(root, replaceFile) {
     const lines = fs.readFileSync(log, 'utf8').split('\n');
     // A write torn before append+flush returned cannot have reached its target.
     lines.pop();
+    let pendingWrite;
     for (const line of lines) {
       const { path: local, original, next, atomic } = JSON.parse(line);
       if (typeof local !== 'string' || !local || local.split('/').some((part) => !part || part === '.' || part === '..')
@@ -290,36 +299,50 @@ export function createMigrationWriteJournal(root, replaceFile) {
       }
       missingDirectories(dirname(path));
       const entry = entries.get(path) ?? { ...original, allowed: new Set() };
+      if (entry === temporaryFile) throw new Error('Migration destination conflicts with a temporary file.');
       if (entry.backup && (entry.backup !== `files/${local}` || !FILE_HASH.test(entry.sha256)
         || !Number.isSafeInteger(entry.size) || !Number.isInteger(entry.mode))) {
         throw new Error('Invalid original in migration recovery log.');
       }
+      // Only the last logged operation could have stopped mid-write. A
+      // following chmod records the same hash as the already finished write.
+      pendingWrite = !atomic && FILE_HASH.test(next) && !entry.allowed.has(next) ? { path, next } : null;
       entry.allowed.add(next);
-      entry.replaced ||= atomic;
       entries.set(path, entry);
       if ((atomic && next !== null) || entry.backup) {
+        // A stop inside write(2) can leave any prefix in this transaction's
+        // scratch file. It is never a source of restored bytes.
         const temporary = tempPath(path);
-        const tempEntry = entries.get(temporary) ?? { allowed: new Set([EMPTY_FILE_HASH]) };
-        tempEntry.allowed.add(next);
-        if (entry.sha256) tempEntry.allowed.add(entry.sha256);
-        entries.set(temporary, tempEntry);
+        if (entries.has(temporary) && entries.get(temporary) !== temporaryFile) {
+          throw new Error('Migration temporary file conflicts with a destination.');
+        }
+        entries.set(temporary, temporaryFile);
       }
     }
+    return pendingWrite;
   }
 
-  function verifyChanges() {
+  function verifyChanges(pendingWrite, expectedOutput) {
     for (const [path, entry] of entries) {
       const stat = inspect(path, entry.directory);
       if (entry.backup) readBackup(entry);
-      if (!stat) continue;
+      if (!stat || entry === temporaryFile) continue;
       if (entry.directory) {
         if (fs.readdirSync(path).some((name) => !entries.has(join(path, name)))) {
           throw new Error(`Migration output directory gained other files: ${workspacePath(path)}.`);
         }
         continue;
       }
-      const actual = hash(fs.readFileSync(path));
+      const bytes = fs.readFileSync(path);
+      const actual = hash(bytes);
       if (actual !== entry.sha256 && !entry.allowed.has(actual)) {
+        // Older versions wrote generated files in place. Prove a torn write
+        // against the logged hash and the regenerated bytes, never size alone.
+        if (path === pendingWrite?.path) {
+          const output = expectedOutput?.(workspacePath(path));
+          if (output != null && hash(output) === pendingWrite.next
+            && Buffer.from(output).subarray(0, bytes.length).equals(bytes)) continue;
+        }
         throw new Error(`Migration output changed after interruption: ${workspacePath(path)}.`);
       }
     }
@@ -378,12 +401,11 @@ export function createMigrationWriteJournal(root, replaceFile) {
         discard(recoveryDirectory);
       }
     },
-    loadInterrupted() {
+    loadInterrupted(expectedOutput) {
       if (inspect(recoveryDirectory, true) && inspect(join(recoveryDirectory, 'recovery.json'), false)) {
         throw new Error('A previous rollback recorded a recovery error. Preserve its backups.');
       }
-      loadChanges();
-      verifyChanges();
+      verifyChanges(loadChanges(), expectedOutput);
       return entries;
     },
     tempPath,
@@ -396,7 +418,7 @@ export function createMigrationWriteJournal(root, replaceFile) {
       syncMigrationDirectory(root);
       discard(retired);
     },
-    restore(replaceInterrupted) {
+    restore() {
       const errors = [];
       for (const [path, entry] of [...entries].reverse()) {
         try {
@@ -405,12 +427,8 @@ export function createMigrationWriteJournal(root, replaceFile) {
           if (entry.backup) {
             const original = readBackup(entry);
             if (!stat || !fs.readFileSync(path).equals(original)) {
-              if (!stat || entry.replaced || replaceInterrupted) {
-                (replaceInterrupted ?? replaceFile)(path, original);
-              } else {
-                if (stat.mode !== entry.mode) mutate('chmodSync', path, entry.mode);
-                mutate('writeFileSync', path, original);
-              }
+              if (process.platform === 'win32' && stat && (stat.mode & 0o222) === 0) mutate('chmodSync', path, 0o644);
+              replaceFile(path, original, { tempPath: tempPath(path), mode: entry.mode });
             }
             if (fs.lstatSync(path).mode !== entry.mode) mutate('chmodSync', path, entry.mode);
           } else if (stat) {

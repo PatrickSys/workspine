@@ -281,8 +281,11 @@ describe('gsdd setup facade', () => {
     assert.match(interruption, /Restored \.planning\//);
     assert.deepStrictEqual(snapshotTree(tmpDir), beforeInterruption, 'failed post-rename writes must roll back');
 
+    if (process.platform !== 'win32') fs.chmodSync(gitignore, 0o600);
+    const writableMode = fs.statSync(gitignore).mode;
     const migrated = runInstalled(entry, tmpDir, args);
     assert.strictEqual(migrated.status, 0, migrated.stdout + migrated.stderr);
+    assert.strictEqual(fs.statSync(gitignore).mode, writableMode);
     assert.ok(!fs.existsSync(legacy));
     assert.strictEqual(fs.readFileSync(path.join(work, 'ROADMAP.md'), 'utf8'), roadmap);
     assert.deepStrictEqual(fs.readFileSync(path.join(work, 'phases', '01-pilot', 'PLAN.md')), plan);
@@ -367,23 +370,23 @@ describe('gsdd setup facade', () => {
       import fs from 'node:fs';
       import { syncBuiltinESMExports } from 'node:module';
       import { resolve } from 'node:path';
-      const { renameSync, writeFileSync } = fs;
+      const { renameSync } = fs;
+      let briefCopied = false;
       let manifestFailed = false;
       fs.renameSync = (source, destination) => {
         if (destination === resolve('.planning')) {
           throw new Error('Unexpected reverse rename after failed restoration');
         }
         if (destination === resolve('.work', 'generation-manifest.json')) {
+          if (!briefCopied) throw new Error('The project brief was not replaced by rename');
           manifestFailed = true;
           throw new Error('Injected EPERM writing the generation manifest');
         }
-        return renameSync(source, destination);
-      };
-      fs.writeFileSync = (target, ...args) => {
-        if (manifestFailed && target === resolve('.work', 'PROJECT_BRIEF.md')) {
-          throw new Error('Injected EPERM restoring the project brief');
+        if (destination === resolve('.work', 'PROJECT_BRIEF.md')) {
+          if (manifestFailed) throw new Error('Injected EPERM restoring the project brief');
+          briefCopied = true;
         }
-        return writeFileSync(target, ...args);
+        return renameSync(source, destination);
       };
       syncBuiltinESMExports();
     `;

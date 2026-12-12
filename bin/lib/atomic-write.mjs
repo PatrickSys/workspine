@@ -1,5 +1,6 @@
 import {
   closeSync,
+  fchmodSync,
   fsyncSync,
   openSync,
   renameSync,
@@ -39,15 +40,16 @@ export function createAtomicFileWriter({
     unlinkSync: unlinkFile,
   } = operations;
 
-  return function writeFileAtomic(filePath, content) {
-    const tempPath = createTempPath(filePath);
+  return function writeFileAtomic(filePath, content, { mode, tempPath = createTempPath(filePath) } = {}) {
     let fd = null;
     let ownsTempPath = false;
 
     try {
-      fd = migrationMutation('openSync', tempPath, () => openFile(tempPath, 'wx'));
+      fd = migrationMutation('openSync', tempPath, () => openFile(tempPath, 'wx', mode));
       ownsTempPath = true;
       migrationMutation('writeFileSync', tempPath, () => writeFile(fd, content));
+      // A replacement must keep the original permissions even under a stricter umask.
+      if (mode !== undefined) migrationMutation('fchmodSync', tempPath, () => fchmodSync(fd, mode));
       migrationMutation('fsyncSync', tempPath, () => syncFile(fd));
       closeFile(fd);
       fd = null;
@@ -75,8 +77,8 @@ export function createAtomicFileWriter({
 
 const replaceFile = createAtomicFileWriter();
 
-export function writeFileAtomic(filePath, content) {
-  return withMigrationWrite(filePath, () => replaceFile(filePath, content), {
+export function writeFileAtomic(filePath, content, options) {
+  return withMigrationWrite(filePath, () => replaceFile(filePath, content, options), {
     atomic: true,
     expected: () => createHash('sha256').update(content).digest('hex'),
   });

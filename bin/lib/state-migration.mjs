@@ -3,10 +3,12 @@ import { lstatSync, readFileSync, readdirSync, readlinkSync, realpathSync } from
 import { hostname } from 'os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'path';
 import { isDeepStrictEqual } from 'util';
-import { createAtomicFileWriter, writeFileAtomic } from './atomic-write.mjs';
+import { writeFileAtomic } from './atomic-write.mjs';
 import { parseFlagValue } from './cli-utils.mjs';
 import { readManifest } from './manifest.mjs';
 import { createMigrationWriteJournal, listMigrationRecoveryDirectories, migrationRecoveryDirectory, mkdirSync, renameSync, rmdirSync, syncMigrationDirectory, unlinkSync, writeFileSync } from './migration-writes.mjs';
+import { collectExpectedRuntimeSurfaceGroups } from './runtime-freshness.mjs';
+import { WORKFLOWS } from './workflows.mjs';
 import { LEGACY_SIGNATURE, resolveStateDir } from './state-dir.mjs';
 
 const RECEIPT_NAME = 'migration-receipt.json';
@@ -578,7 +580,9 @@ export function restoreInterruptedMigration(state, recovery) {
   }
   const journal = createMigrationWriteJournal(state.root, writeFileAtomic);
   journal.attach(marker.data);
-  const entries = journal.loadInterrupted();
+  const entries = journal.loadInterrupted((local) =>
+    collectExpectedRuntimeSurfaceGroups({ cwd: state.root, workflows: WORKFLOWS })
+      .flatMap((group) => group.entries).find((entry) => entry.relativePath === local)?.expectedContent);
   const originals = new Map([[receiptPath, null]]);
   for (const [target, entry] of entries) {
     if (target.startsWith(`${state.dir}${sep}`)) originals.set(target, entry.backup ? entry : null);
@@ -598,7 +602,7 @@ export function restoreInterruptedMigration(state, recovery) {
     || resolveStateDir(state.root).status !== 'current') {
     throw new Error('Migration roots changed during recovery.');
   }
-  journal.restore(createAtomicFileWriter({ createTempPath: journal.tempPath }));
+  journal.restore();
   journal.syncWrittenFiles();
   journal.retireInterrupted();
   for (const temp of temps) unlinkSync(temp);

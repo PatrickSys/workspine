@@ -689,6 +689,60 @@ test('migration recovery matrix matches release repairs and refuses interrupted 
     assert.deepEqual(fs.readFileSync(path.join(cwd, '.work', 'consumer.bin')), CANARY);
   });
 
+  await t.test('retry restores a torn legacy launcher write only for a verified prefix', async () => {
+    const { writeFileAtomic } = await import('../bin/lib/atomic-write.mjs');
+    const { createMigrationWriteJournal, withMigrationWrite } = await import('../bin/lib/migration-writes.mjs');
+    const { buildPlanningCliHelperEntries } = await import('../bin/lib/rendering.mjs');
+    const { name, version } = json(path.join(REPO, 'package.json'));
+    const helpers = buildPlanningCliHelperEntries({ packageName: name, packageVersion: version });
+    const output = Buffer.from(helpers.find((entry) => entry.relativePath === 'bin/gsdd.mjs').content);
+    const cwd = path.join(root, 'partial-launcher');
+    fs.cpSync(legacySeed, cwd, { recursive: true });
+    expectStatus(await cli(MAIN_CLI, MIGRATE, cwd, renameHook(RECEIPT, 'after', 'pending')), 73);
+    const launcher = path.join(cwd, LAUNCHER);
+    const original = fs.readFileSync(launcher);
+    const journal = createMigrationWriteJournal(cwd, writeFileAtomic);
+    journal.attach(json(path.join(cwd, RECEIPT)));
+    // Reproduce the old non-atomic writer stopping after only part of its output.
+    const partial = output.subarray(0, Math.floor(output.length / 2));
+    journal.run(() => withMigrationWrite(launcher, () => fs.writeFileSync(launcher, partial), {
+      expected: () => createHash('sha256').update(output).digest('hex'),
+    }));
+    assert.deepEqual(fs.readFileSync(launcher), partial);
+    assert.deepEqual(fs.readFileSync(path.join(journal.recoveryDirectory, 'files', LAUNCHER)), original);
+
+    const edited = Buffer.from(partial);
+    edited[0] ^= 1;
+    fs.writeFileSync(launcher, edited);
+    const before = snapshot(cwd);
+    const refused = await cli(MAIN_CLI, MIGRATE, cwd);
+    expectStatus(refused, 1);
+    assert.match(refused.output, /Migration output changed after interruption/);
+    assert.deepEqual(snapshot(cwd), before);
+
+    fs.writeFileSync(launcher, partial);
+    expectStatus(await cli(MAIN_CLI, MIGRATE, cwd), 0);
+    assert.deepEqual(fs.readFileSync(launcher), output);
+    assert.equal(json(path.join(cwd, RECEIPT)).status, 'complete');
+    const archive = fs.readdirSync(cwd).find((name) => name.startsWith('.workspine-migration-originals-'));
+    assert.deepEqual(fs.readFileSync(path.join(cwd, archive, 'files', LAUNCHER)), original);
+  });
+
+  await t.test('retry discards a torn temporary launcher and keeps the original until rename', async () => {
+    const cwd = path.join(root, 'partial-launcher-temp');
+    fs.cpSync(legacySeed, cwd, { recursive: true });
+    const original = fs.readFileSync(path.join(cwd, '.planning', 'bin', 'gsdd.mjs'));
+    expectStatus(await cli(MAIN_CLI, MIGRATE, cwd, renameHook(LAUNCHER, 'before')), 73);
+    const launcher = path.join(cwd, LAUNCHER);
+    assert.deepEqual(fs.readFileSync(launcher), original);
+    const [temp] = fs.readdirSync(path.dirname(launcher)).filter((name) => name.endsWith('.migration-tmp'));
+    const scratch = path.join(path.dirname(launcher), temp);
+    fs.truncateSync(scratch, 37);
+    expectStatus(await cli(MAIN_CLI, MIGRATE, cwd), 0);
+    assert.equal(fs.existsSync(scratch), false);
+    assert.equal(hash(launcher), json(path.join(cwd, MANIFEST)).runtimeHelpers['bin/gsdd.mjs']);
+  });
+
   await t.test('a retry preserves consumer edits to a generated destination', async () => {
     const cwd = path.join(root, 'edit-after-interruption');
     fs.cpSync(legacySeed, cwd, { recursive: true });
