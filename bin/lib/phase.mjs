@@ -9,6 +9,7 @@ import { output, scaffoldArgumentError } from './cli-utils.mjs';
 import { assertFreshCheckoutForWrite } from './control-map.mjs';
 import {
   activeRoadmapLines,
+  scanRoadmapLines,
   evaluateLifecycleState,
   evaluateNativePlanClosure,
   evaluateStandardPlanClosure,
@@ -44,8 +45,6 @@ const ROADMAP_PHASE_STATUS_RE = new RegExp(
 );
 const PHASE_DETAIL_HEADING_RE = new RegExp(`^#{3,}\\s+Phase\\s+${PHASE_TOKEN_RE}(?::|$)`, 'i');
 const PHASE_DETAIL_STATUS_RE = new RegExp(`^(\\s*\\*\\*Status\\*\\*:\\s*)${PHASE_MARKER_RE}(.*)$`, 'i');
-const DETAILS_OPEN_RE = /<details\b/i;
-const DETAILS_CLOSE_RE = /<\/details>/i;
 
 function padPhase(n) {
   return String(n).padStart(2, '0');
@@ -1050,39 +1049,33 @@ export function updateRoadmapPhaseStatus(roadmap, phaseNumber, status) {
   const lines = roadmap.split(/(\r?\n)/);
   const overviewIndexes = [];
   const detailSections = [];
-  let inArchivedDetails = false;
+  const scanned = [...scanRoadmapLines(roadmap)];
 
-  for (let index = 0; index < lines.length; index += 2) {
-    if (DETAILS_OPEN_RE.test(lines[index]) && !DETAILS_CLOSE_RE.test(lines[index])) {
-      inArchivedDetails = true;
-      continue;
-    }
-    if (DETAILS_CLOSE_RE.test(lines[index])) {
-      inArchivedDetails = false;
-      continue;
-    }
-    if (inArchivedDetails) continue;
-
-    const overviewMatch = lines[index].match(ROADMAP_PHASE_STATUS_RE);
+  for (const [position, { line, index, archived }] of scanned.entries()) {
+    if (archived) continue;
+    const lineIndex = index * 2;
+    const overviewMatch = line.match(ROADMAP_PHASE_STATUS_RE);
     if (overviewMatch && normalizePhaseToken(overviewMatch[4]) === normalizedTarget) {
-      overviewIndexes.push({ index, match: overviewMatch });
+      overviewIndexes.push({ index: lineIndex, match: overviewMatch });
       continue;
     }
 
-    const headingMatch = lines[index].match(PHASE_DETAIL_HEADING_RE);
+    const headingMatch = line.match(PHASE_DETAIL_HEADING_RE);
     if (headingMatch && normalizePhaseToken(headingMatch[1]) === normalizedTarget) {
       let statusIndex = -1;
       let statusMatch = null;
-      for (let detailIndex = index + 2; detailIndex < lines.length; detailIndex += 2) {
-        if (/^#+\s+/.test(lines[detailIndex])) break;
-        const candidate = lines[detailIndex].match(PHASE_DETAIL_STATUS_RE);
+      for (let detailPosition = position + 1; detailPosition < scanned.length; detailPosition += 1) {
+        const detail = scanned[detailPosition];
+        if (detail.archived) continue;
+        if (/^#+\s+/.test(detail.line)) break;
+        const candidate = detail.line.match(PHASE_DETAIL_STATUS_RE);
         if (candidate) {
-          statusIndex = detailIndex;
+          statusIndex = detail.index * 2;
           statusMatch = candidate;
           break;
         }
       }
-      detailSections.push({ headingIndex: index, statusIndex, statusMatch });
+      detailSections.push({ statusIndex, statusMatch });
     }
   }
 

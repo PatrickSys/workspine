@@ -12,6 +12,7 @@ import {
   collectNativePhaseArtifacts,
   evaluateLifecycleState,
   findUnpairedPlanArtifacts,
+  markdownLinesOutsideFences,
   normalizePhaseToken,
   partitionPlanChains,
   resolveLifecyclePlanSelection,
@@ -728,7 +729,7 @@ function evaluateDecisionDispositionWarnings({ planningDir, decisionsDigest, pla
   const entries = Array.isArray(dispositions) ? dispositions : [];
   const byId = new Map(entries.filter((entry) => entry?.id).map((entry) => [entry.id, entry]));
   const missing = persisted.records.map((record) => record.id).filter((id) => !byId.has(id));
-  if (dispositions === null || missing.length > 0) {
+  if (persisted.records.length > 0 && (dispositions === null || missing.length > 0)) {
     warnings.push({
       code: 'decision_dispositions_missing',
       message: `PLAN.md decision dispositions are missing for persisted decision(s): ${(missing.length > 0 ? missing : persisted.records.map((record) => record.id)).join(', ')}.`,
@@ -1057,9 +1058,9 @@ function readArtifactMetadata(filePath) {
   const content = readFileSync(filePath, 'utf8');
   const metadata = {};
   const frontmatter = content.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
-  const source = frontmatter ? frontmatter[1] : content;
-  for (const line of source.split(/\r?\n/)) {
-    const match = line.match(/^\s*(status|result|approved|approval_status|authority|approved_by|completed|verification_status)\s*:\s*(.*?)\s*$/i);
+  const lines = frontmatter ? frontmatter[1].split(/\r?\n/) : markdownLinesOutsideFences(content);
+  for (const line of lines) {
+    const match = line?.match(/^(status|result|approved|approval_status|authority|approved_by|completed|verification_status)\s*:\s*(.*?)\s*$/i);
     if (!match) continue;
     const value = cleanYamlValue(match[2]);
     metadata[match[1].toLowerCase()] = value;

@@ -277,6 +277,41 @@ function brownfieldLifecycleRoute(context) {
       artifacts_to_read: [...evidence, statePath(context, 'brownfield-change/VERIFICATION.md')], artifacts_to_write: [], requires_user: false,
     };
   }
+  const recordedGaps = workflow.verification?.status === 'gaps_found';
+  const remediationStarted = ['plan', 'execute', 'verify'].includes(workflow.current_state);
+  if (workflow.current_state === 'fix_gaps' || (recordedGaps && !remediationStarted)) {
+    const verificationPath = statePath(context, 'brownfield-change/VERIFICATION.md');
+    const gapEvidence = [...evidence, verificationPath];
+    return {
+      state: 'fix_gaps',
+      reason: 'The bounded brownfield change has unresolved verification gaps.',
+      authority: 'brownfield_change', route_kind: 'brownfield_change_fix_gaps', blocked_by: [],
+      next_command: null,
+      next_action: manualReviewAction(gapEvidence, 'Address the recorded verification gaps in CHANGE.md, plan and obtain fresh approval, then execute and verify the remediation.'),
+      artifacts_to_read: gapEvidence,
+      artifacts_to_write: [statePath(context, 'brownfield-change/CHANGE.md'), verificationPath],
+      requires_user: false,
+    };
+  }
+  const planningRemediation = recordedGaps && workflow.current_state === 'plan';
+  const resetPosture = planningRemediation && change.currentStatus === 'ready_for_verification';
+  if (planningRemediation && (resetPosture || !currentPlanApproval)) {
+    return {
+      state: 'plan',
+      reason: resetPosture
+        ? 'Remediation planning started while CHANGE.md still marks the change ready for verification.'
+        : 'The remediation plan needs fresh owner approval.',
+      authority: 'brownfield_change', route_kind: 'brownfield_change_remediation_plan',
+      blocked_by: resetPosture ? ['brownfield_change_posture', 'plan_approval'] : ['plan_approval'],
+      next_command: workflowId('plan'),
+      next_action: workflowAction(workflowId('plan'), resetPosture
+        ? 'Set the bounded CHANGE.md posture to active, plan the remediation, and record owner approval against the updated plan.'
+        : 'Review the remediation plan and record owner approval against the current CHANGE.md.'),
+      artifacts_to_read: evidence,
+      artifacts_to_write: [statePath(context, 'brownfield-change/CHANGE.md')],
+      requires_user: true,
+    };
+  }
   if (change.currentStatus === 'ready_for_verification' || workflow.execution?.status === 'complete') {
     return {
       state: 'verify', reason: 'The bounded brownfield change is ready for Done-When verification.',

@@ -1406,6 +1406,46 @@ describe('Phase 29 lifecycle-state helper', () => {
     assert.deepStrictEqual(currentPhase, activePhase);
   });
 
+  test('roadmap readers and phase-status ignore fenced examples and nested archives', async () => {
+    const example = [
+      'Preserve the literal `<details>` tag in prose.',
+      '~~~~md',
+      '<details>',
+      '- [x] **Phase 01: Sample phase**',
+      '### Phase 01: Sample detail',
+      '**Status**: [x]',
+      '~~~~',
+      '<details>',
+      '<details>Older notes</details>',
+      '<details>',
+      '</details>',
+      '- [x] **Phase 01: Archived phase**',
+      '</details>',
+    ];
+    const active = [
+      '- [ ] **Phase 01: Active phase**',
+      '### Phase 01: Active detail',
+      '<details><summary>Background notes</summary>',
+      '**Status**: [x]',
+      '</details>',
+      '**Status**: [ ]',
+      '',
+    ];
+    const roadmap = path.join(tmpDir, '.work', 'ROADMAP.md');
+    writeProjectFile(tmpDir, '.work/ROADMAP.md', [...example, ...active].join('\r\n'));
+
+    const listed = await runCliAsMain(tmpDir, ['find-phase']);
+    assert.strictEqual(listed.exitCode, 0, listed.output);
+    assert.deepStrictEqual(JSON.parse(listed.stdout).phases, [
+      { number: '01', name: 'Active phase', status: 'not_started' },
+    ]);
+    const { evaluateLifecycleState } = await importLifecycleStateModule();
+    assert.deepStrictEqual(evaluateLifecycleState({ planningDir: path.dirname(roadmap) }).phaseStatusAlignment.mismatches, []);
+    const updated = await runCliAsMain(tmpDir, ['phase-status', '01', 'in_progress']);
+    assert.strictEqual(updated.exitCode, 0, updated.output);
+    assert.strictEqual(fs.readFileSync(roadmap, 'utf8'), [...example, ...active.map((line) => line.replace('[ ]', '[-]'))].join('\r\n'));
+  });
+
   test('find-phase includes an indented roadmap entry when choosing the current phase', async () => {
     writeProjectFile(tmpDir, '.work/ROADMAP.md', [
       '# Roadmap',
@@ -1462,14 +1502,16 @@ describe('Phase 04 exact lifecycle identity and closure', () => {
     fs.writeFileSync(path.join(first, '11-PLAN.md'), '# plan\n');
     fs.writeFileSync(path.join(first, '11-SUMMARY.md'), '# summary\n');
 
-    const exact = await runCliAsMain(tmpDir, [
-      'lifecycle-preflight', 'verify', 'phases/11-first', '--plan', 'phases/11-first/11-PLAN.md', '--expects-mutation', 'phase-status',
-    ]);
-    assert.strictEqual(exact.exitCode, 0, exact.output);
-    assert.strictEqual(JSON.parse(exact.output).plan, 'phases/11-first/11-PLAN.md');
+    for (const prefix of ['', '.work/']) {
+      const exact = await runCliAsMain(tmpDir, [
+        'lifecycle-preflight', 'verify', 'phases/11-first', '--plan', `${prefix}phases/11-first/11-PLAN.md`, '--expects-mutation', 'phase-status',
+      ]);
+      assert.strictEqual(exact.exitCode, 0, exact.output);
+      assert.strictEqual(JSON.parse(exact.output).plan, 'phases/11-first/11-PLAN.md');
+    }
 
     const escaped = await runCliAsMain(tmpDir, [
-      'lifecycle-preflight', 'verify', 'phases/11-first', '--plan', 'phases/11-first/../11-second/11-PLAN.md', '--expects-mutation', 'phase-status',
+      'lifecycle-preflight', 'verify', 'phases/11-first', '--plan', '.work/phases/11-first/../11-second/11-PLAN.md', '--expects-mutation', 'phase-status',
     ]);
     assert.strictEqual(escaped.exitCode, 1, escaped.output);
     assert.strictEqual(JSON.parse(escaped.output).reason, 'invalid_plan_selector');

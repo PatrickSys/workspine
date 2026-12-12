@@ -336,6 +336,9 @@ describe('gsdd init and update', () => {
       assert.ok(fs.existsSync(path.join(tmpDir, '.work', 'templates', 'brownfield-change', file)),
         `brownfield-change/${file} template must be distributed during init`);
     }
+    const verification = fs.readFileSync(path.join(tmpDir, '.work', 'templates', 'brownfield-change', 'VERIFICATION.md'), 'utf8');
+    assert.match(verification, /^verified: null$/m);
+    assert.match(verification, /^status: pending$/m);
 
     const statePath = path.join(tmpDir, '.work', 'state.json');
     const state = readJson(statePath);

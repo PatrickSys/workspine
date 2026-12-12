@@ -8,8 +8,7 @@ const PHASE_DETAIL_HEADING_RE = /^(#{3,})\s+Phase\s+(\d+(?:\.\d+)*[a-z]?)(?::|$)
 const PHASE_DETAIL_STATUS_RE = /^\s*\*\*Status\*\*:\s*\[([ x-])\]/i;
 const ACTIVE_MILESTONE_HEADING_RE = /^#{2,3}\s+(v[^\s]+)\s+(.+)$/im;
 const MILESTONE_LEDGER_HEADING_RE = /^##\s+(?:(✅)\s+)?(v[^\s]+)\s*(?:—|-)?\s*(.*)$/i;
-const DETAILS_OPEN_RE = /<details\b/i;
-const DETAILS_CLOSE_RE = /<\/details>/i;
+const DETAILS_TAG_RE = /^ {0,3}<\/?details(?:\s|>)/i;
 
 export function evaluateLifecycleState({ planningDir, provenance = null } = {}) {
   if (!planningDir) {
@@ -105,22 +104,10 @@ function evaluateRoadmapPhaseStatusAlignment(roadmap) {
 
   const overview = new Map();
   const details = new Map();
-  const lines = normalizeContent(roadmap).split('\n');
-  let inDetails = false;
   let currentDetailPhase = null;
 
-  for (const line of lines) {
-    if (DETAILS_OPEN_RE.test(line) && !DETAILS_CLOSE_RE.test(line)) {
-      inDetails = true;
-      currentDetailPhase = null;
-      continue;
-    }
-    if (DETAILS_CLOSE_RE.test(line)) {
-      inDetails = false;
-      currentDetailPhase = null;
-      continue;
-    }
-    if (inDetails) continue;
+  for (const { line, archived } of scanRoadmapLines(roadmap)) {
+    if (archived) continue;
 
     const phaseMatch = line.match(PHASE_LINE_RE);
     if (phaseMatch) {
@@ -208,19 +195,43 @@ function normalizePhaseStatus(marker) {
   return 'not_started';
 }
 
-export function* activeRoadmapLines(roadmap) {
-  let inDetails = false;
+// Yield a placeholder for fenced lines so callers can retain source line numbers.
+export function* markdownLinesOutsideFences(content) {
+  let fence = null;
+  for (const line of normalizeContent(content).split('\n')) {
+    const marker = line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
+    if (fence) {
+      if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && !marker[2].trim()) {
+        fence = null;
+      }
+      yield null;
+    } else if (marker && (marker[1][0] !== '`' || !marker[2].includes('`'))) {
+      fence = marker[1];
+      yield null;
+    } else {
+      yield line;
+    }
+  }
+}
 
-  for (const line of normalizeContent(roadmap).split('\n')) {
-    if (DETAILS_OPEN_RE.test(line) && !DETAILS_CLOSE_RE.test(line)) {
-      inDetails = true;
-      continue;
+export function* scanRoadmapLines(roadmap) {
+  let archiveDepth = 0;
+  let index = -1;
+  for (const line of markdownLinesOutsideFences(roadmap)) {
+    index += 1;
+    if (line === null) continue;
+    const tags = DETAILS_TAG_RE.test(line) ? [...line.matchAll(/<\/?details\b[^>]*>/gi)] : [];
+    const archived = archiveDepth > 0 || tags.length > 0;
+    for (const [tag] of tags) {
+      archiveDepth = tag.startsWith('</') ? Math.max(0, archiveDepth - 1) : archiveDepth + 1;
     }
-    if (DETAILS_CLOSE_RE.test(line)) {
-      inDetails = false;
-      continue;
-    }
-    if (!inDetails) yield line;
+    yield { line, index, archived };
+  }
+}
+
+export function* activeRoadmapLines(roadmap) {
+  for (const { line, archived } of scanRoadmapLines(roadmap)) {
+    if (!archived) yield line;
   }
 }
 
@@ -608,7 +619,7 @@ export function resolveStandardPhaseSelection({ lifecycle, selector } = {}) {
 /** Select one current standard plan by its emitted state-relative path. */
 export function resolveStandardPlanSelection({ lifecycle, planPath, phaseSelection = null } = {}) {
   if (!lifecycle) throw new Error('lifecycle is required');
-  const rawPath = String(planPath || '').trim().replace(/\\/g, '/');
+  const rawPath = String(planPath || '').trim().replace(/\\/g, '/').replace(/^\.work\//, '');
   if (!rawPath || rawPath.startsWith('/') || rawPath.includes('..') || !rawPath.startsWith('phases/')) {
     return { status: 'invalid', reason: 'invalid_plan_selector' };
   }
