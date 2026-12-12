@@ -1,4 +1,5 @@
-import { existsSync, lstatSync, readFileSync, realpathSync, readdirSync, statSync } from 'fs';
+import { accessSync, constants, existsSync, lstatSync, readFileSync, realpathSync, readdirSync, statSync } from 'fs';
+import { spawnSync } from 'child_process';
 import { createHash } from 'crypto';
 import { dirname, join, isAbsolute, relative, resolve, sep } from 'path';
 import { writeFileAtomic } from './atomic-write.mjs';
@@ -533,6 +534,7 @@ export function createCmdInit(ctx) {
         manifest: readManifest(planningDir),
         stateDirName,
       });
+      if (!existed) preflightFreshWrites(initCtx, initAdapterTargets, interactiveSession.config);
       if (briefSource) {
         briefPlan = planBriefImport(initCtx, briefSource, isMigration);
         if (briefPlan.backup) adapterPlan.changes.push(briefPlan.backup);
@@ -1367,13 +1369,56 @@ function readSelectedConfig({ planningDir, isAuto, preselectedConfig }) {
   return buildDefaultConfig({ autoAdvance: isAuto });
 }
 
+export function documentTrackingConflict(cwd, stateDirName) {
+  // Check paths that may not exist yet. Git resolves anchored patterns,
+  // wildcards, repository excludes, negations and already tracked files.
+  const paths = ['goal.md', 'config.json', 'ROADMAP.md'].map((file) => `${stateDirName}/${file}`);
+  const result = spawnSync('git', ['check-ignore', '--', ...paths], { cwd, encoding: 'utf8', windowsHide: true });
+  if (result.status === 1) return null;
+  if (result.status === 0) {
+    return `${stateDirName}/ is already ignored but commitDocs is true. Git excludes ${result.stdout.trim().split(/\r?\n/).join(', ')}.`;
+  }
+
+  // Gitless projects still need the existing literal-rule safeguard.
+  const ignore = join(cwd, '.gitignore');
+  if (lstatSync(ignore, { throwIfNoEntry: false })?.isFile()) {
+    const rules = readFileSync(ignore, 'utf8').split(/\r?\n/);
+    if (rules.some((line) => [stateDirName, `${stateDirName}/`, `/${stateDirName}`, `/${stateDirName}/`].includes(line))) {
+      return `${stateDirName}/ is already ignored but commitDocs is true.`;
+    }
+  }
+  return null;
+}
+
 function preflightCommitDocsOwnership(cwd, stateDirName, config) {
   if (!config?.commitDocs) return;
-  const gitignorePath = join(cwd, '.gitignore');
-  if (!existsSync(gitignorePath)) return;
-  const ignored = readFileSync(gitignorePath, 'utf-8').split(/\r?\n/);
-  if (ignored.includes(`${stateDirName}/`)) {
-    throw new Error(`Refusing init: ${stateDirName}/ is already ignored but commitDocs is true. Remove that user-owned ignore entry manually, then retry.`);
+  const conflict = documentTrackingConflict(cwd, stateDirName);
+  if (conflict) throw new Error(`Refusing init: ${conflict} Remove the matching ignore rule manually, then retry.`);
+}
+
+function preflightFreshWrites({ cwd, stateDirName }, targets, config) {
+  // Fresh setup has no manifest to recover a partial install. Check the
+  // nearest existing directory for each new target before creating state.
+  const directories = new Set([cwd]);
+  for (const { relativePath } of targets) {
+    let parent = dirname(join(cwd, relativePath));
+    while (parent !== cwd && !existsSync(parent)) parent = dirname(parent);
+    directories.add(parent);
+  }
+  const check = (target, mode) => {
+    try {
+      accessSync(target, mode);
+    } catch (error) {
+      throw new Error(`Cannot write ${relative(cwd, target) || 'workspace root'} (${error.code}). Restore write access and retry setup.`);
+    }
+  };
+  for (const dir of directories) check(dir, constants.W_OK | constants.X_OK);
+  const ignore = join(cwd, '.gitignore');
+  if (existsSync(ignore)) {
+    const rules = readFileSync(ignore, 'utf8').split(/\r?\n/);
+    if (!rules.includes(`${stateDirName}/.local/`) || (config?.commitDocs === false && !rules.includes(`${stateDirName}/`))) {
+      check(ignore, constants.W_OK);
+    }
   }
 }
 
