@@ -645,6 +645,10 @@ function matchesCheckoutHash(file, bytes, expectedHash) {
   // Git can check out either line ending. Latin-1 keeps all other bytes intact,
   // and a stray CR before a line ending must still count as an edit.
   const text = bytes.toString('latin1');
+  // A CRLF shebang in a mixed-ending shim changes the POSIX interpreter name
+  // even though normalization would make it look like a full Git checkout.
+  if (file === 'bin/gsdd.ps1' && /^#![^\n]*\r\n/.test(text) && /(?<!\r)\n/.test(text)) return false;
+
   for (const ending of ['\n', '\r\n']) {
     const normalized = text.replace(/(?<!\r)\r?\n/g, ending);
     if (normalized !== text && createHash('sha256').update(normalized, 'latin1').digest('hex') === expectedHash) return true;

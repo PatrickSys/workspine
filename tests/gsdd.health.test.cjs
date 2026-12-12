@@ -659,6 +659,37 @@ describe('Health — WARN: modified template (hash mismatch)', () => {
     }
   });
 
+  for (const [helper, interpreter] of [
+    ['bin/gsdd.ps1', 'pwsh'],
+  ]) {
+    test(`health reports W2 when only the shebang uses CRLF in ${helper}`, async () => {
+      const init = await runCliAsMain(tmpDir, ['init', '--auto', '--tools', 'agents']);
+      assert.strictEqual(init.exitCode, 0, init.output);
+      const launcher = path.join(tmpDir, '.work', helper);
+      const manifestPath = path.join(tmpDir, '.work', 'generation-manifest.json');
+      const manifest = fs.readFileSync(manifestPath);
+      const lf = fs.readFileSync(launcher, 'utf8');
+      assert.ok(lf.startsWith(`#!/usr/bin/env ${interpreter}\n`) && !lf.includes('\r'));
+
+      for (const [contents, modified] of [
+        [lf, false],
+        [lf.replace('\n', '\r\n'), true],
+        [lf.replaceAll('\n', '\r\n'), false],
+      ]) {
+        fs.writeFileSync(launcher, contents);
+        const health = await runCliAsMain(tmpDir, ['health', '--json']);
+        assert.strictEqual(health.exitCode, 0, health.output);
+        const warnings = JSON.parse(health.stdout).warnings;
+        assert.strictEqual(warnings.some(({ id, message }) => id === 'W2' && message.includes(helper)), modified, health.stdout);
+        if (process.platform !== 'win32') {
+          assert.strictEqual(fs.statSync(launcher).mode & 0o777, 0o755);
+        }
+        assert.strictEqual(fs.readFileSync(launcher, 'utf8'), contents);
+        assert.deepStrictEqual(fs.readFileSync(manifestPath), manifest);
+      }
+    });
+  }
+
   test('health ignores an LF checkout of a CRLF launcher but reports a single changed byte', async () => {
     await initWorkspace();
     const helper = 'bin/gsdd.mjs';
