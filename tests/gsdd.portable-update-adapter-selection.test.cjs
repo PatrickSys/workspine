@@ -92,3 +92,24 @@ test('update repairs a portable install in a repository that has CLAUDE.md', asy
     cleanup(home);
   }
 });
+
+test('portable health ignores unrelated Codex config but flags an actual target collision', async (t) => {
+  const project = createTempProject();
+  t.after(() => cleanup(project));
+  const codex = path.join(project, '.codex');
+  fs.mkdirSync(codex);
+  fs.writeFileSync(path.join(codex, 'config.toml'), 'model = "gpt-5.2"\n');
+  const health = async () => JSON.parse((await runCliAsMain(project, ['health', '--json'])).stdout);
+  for (const args of [['setup', '--yes'], ['update']]) {
+    const result = await runCliAsMain(project, args);
+    assert.equal(result.exitCode, 0, result.output);
+    assert.deepEqual(readJson(path.join(project, '.work/generation-manifest.json')).adapterSelection, []);
+    assert.equal((await health()).status, 'healthy');
+    assert.deepEqual(fs.readdirSync(codex), ['config.toml']);
+  }
+  fs.mkdirSync(path.join(codex, 'agents'));
+  fs.writeFileSync(path.join(codex, 'agents/work-plan-checker.toml'), '# custom\n');
+  const warning = (await health()).warnings.find(({ id }) => id === 'W11');
+  assert.match(warning.fix, /manual.*work-plan-checker\.toml/);
+  assert.doesNotMatch(warning.fix, /work-approach-explorer/);
+});

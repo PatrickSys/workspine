@@ -65,7 +65,8 @@ function compareGeneratedFile({
       return {
         runtime,
         relativePath,
-        status: owned ? 'missing' : 'unowned-missing',
+        // A new helper needs no prior ownership when there is nothing to replace.
+        status: owned || runtime === 'workspace-helper' ? 'missing' : 'unowned-missing',
         repairCommand: missingRepairCommand,
         retryCommand: missingRepairCommand,
         owned,
@@ -525,6 +526,7 @@ export function evaluateRuntimeFreshness({ cwd = process.cwd(), workflows = [] }
       ))
       || (explicitSelection && selectionManifest.adapterSelection.includes(group.runtime))
     );
+    const optional = ['claude', 'opencode', 'codex'].includes(group.runtime);
     const installed = group.runtime === 'workspace-helper'
       ? existsSync(state.dir)
       : manifestSelected || (!explicitSelection && existsSync(join(cwd, group.root)));
@@ -537,7 +539,7 @@ export function evaluateRuntimeFreshness({ cwd = process.cwd(), workflows = [] }
         owned: localTargetOwned(ownershipManifest, state.name, group.runtime, entry.relativePath),
         repairCommand: group.repairCommand,
         missingRepairCommand: group.missingRepairCommand,
-      }))
+      })).filter((entry) => !optional || manifestSelected || entry.status !== 'unowned-missing')
       : [];
 
     const stale = comparisons.filter((entry) => entry.status === 'stale');
@@ -545,7 +547,7 @@ export function evaluateRuntimeFreshness({ cwd = process.cwd(), workflows = [] }
 
     return {
       ...group,
-      installed,
+      installed: comparisons.length > 0,
       comparisons,
       stale,
       missing,
@@ -580,7 +582,7 @@ export function getRuntimeFreshnessRepairGuidance(report) {
   if (!report || report.issueCount === 0) return 'Run `npx -y workspine update` to regenerate installed runtime surfaces.';
   const manualIssues = report.issues.filter((entry) =>
     entry.manual === true
-    || entry.owned === false
+    || (entry.owned === false && entry.status !== 'missing')
     || ['collision', 'unreadable', 'unowned', 'unowned-missing'].includes(entry.status));
   const automaticIssues = report.issues.filter((entry) => !manualIssues.includes(entry));
   const commands = [...new Set(automaticIssues.map((entry) => entry.repairCommand).filter(Boolean))];
