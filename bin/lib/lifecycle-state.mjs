@@ -9,6 +9,7 @@ const PHASE_DETAIL_STATUS_RE = /^\s*\*\*Status\*\*:\s*\[([ x-])\]/i;
 const ACTIVE_MILESTONE_HEADING_RE = /^#{2,3}\s+(v[^\s]+)\s+(.+)$/im;
 const MILESTONE_LEDGER_HEADING_RE = /^##\s+(?:(✅)\s+)?(v[^\s]+)\s*(?:—|-)?\s*(.*)$/i;
 const DETAILS_TAG_RE = /^ {0,3}<\/?details(?:\s|>)/i;
+const LIST_ITEM_PREFIX_RE = /^ {0,3}(?:[-+*]|\d{1,9}[.)]) {1,4}(?=\S)/;
 
 export function evaluateLifecycleState({ planningDir, provenance = null } = {}) {
   if (!planningDir) {
@@ -215,15 +216,22 @@ export function* markdownLinesOutsideFences(content) {
 }
 
 export function* scanRoadmapLines(roadmap) {
-  let archiveDepth = 0;
+  const archiveIndents = [];
   let index = -1;
   for (const line of markdownLinesOutsideFences(roadmap)) {
     index += 1;
     if (line === null) continue;
-    const tags = DETAILS_TAG_RE.test(line) ? [...line.matchAll(/<\/?details\b[^>]*>/gi)] : [];
-    const archived = archiveDepth > 0 || tags.length > 0;
+    if (line.trim()) {
+      const indent = line.match(/^ */)[0].length;
+      while (indent < (archiveIndents.at(-1) || 0)) archiveIndents.pop();
+    }
+    const listIndent = line.match(LIST_ITEM_PREFIX_RE)?.[0].length || 0;
+    const block = line.slice(listIndent);
+    const tags = DETAILS_TAG_RE.test(block) ? [...block.matchAll(/<\/?details\b[^>]*>/gi)] : [];
+    const archived = archiveIndents.length > 0 || tags.length > 0;
     for (const [tag] of tags) {
-      archiveDepth = tag.startsWith('</') ? Math.max(0, archiveDepth - 1) : archiveDepth + 1;
+      if (tag.startsWith('</')) archiveIndents.pop();
+      else archiveIndents.push(listIndent || archiveIndents.at(-1) || 0);
     }
     yield { line, index, archived };
   }

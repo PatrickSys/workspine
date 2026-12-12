@@ -434,6 +434,23 @@ describe('Phase 18 deterministic CLI mechanics', () => {
     assert.match(fs.readFileSync(roadmapPath, 'utf-8'), /\* \[x\] \*\*Phase 18: Deterministic CLI Mechanics\*\*/);
   });
 
+  test('phase-status refuses to edit an archive inside a roadmap list item', async () => {
+    const roadmap = path.join(tmpDir, '.work', 'ROADMAP.md');
+    const content = '- <details><summary>v1</summary>\n\n  - [x] **Phase 01: Old**\n\n  </details>\n\n- [ ] **Phase 02: Live**\n';
+    fs.writeFileSync(roadmap, content);
+
+    const result = await runCliAsMain(tmpDir, ['phase-status', '01', 'in_progress', '--no-update-notice']);
+    assert.strictEqual(fs.readFileSync(roadmap, 'utf8'), content);
+    assert.strictEqual(result.exitCode, 1, result.output);
+    assert.match(result.output, /"error": "missing_phase"/);
+
+    const openArchive = '1. <details><summary>v1</summary>\n\n   - [x] **Phase 01: Old**\n\n';
+    fs.writeFileSync(roadmap, openArchive + '- [ ] **Phase 02: Live**\n');
+    const updated = await runCliAsMain(tmpDir, ['phase-status', '02', 'in_progress', '--no-update-notice']);
+    assert.strictEqual(updated.exitCode, 0, updated.output);
+    assert.strictEqual(fs.readFileSync(roadmap, 'utf8'), openArchive + '- [-] **Phase 02: Live**\n');
+  });
+
   test('phase-status updates overview and matching Phase Details status together', async () => {
     const roadmapPath = path.join(tmpDir, '.work', 'ROADMAP.md');
     fs.writeFileSync(
