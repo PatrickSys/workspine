@@ -578,6 +578,11 @@ export function createCmdInit(ctx) {
       ensureGitignoreEntry(initCtx.cwd, `${stateDirName}/`, `  - ensured ${stateDirName}/ is gitignored`);
     }
     ensureGitignoreEntry(initCtx.cwd, `${stateDirName}/.local/`, `  - ensured ${stateDirName}/.local/ is gitignored`);
+    if (!existed) {
+      // Keep shebangs runnable even when Git checks out other text as CRLF.
+      const attributes = ['gsdd', 'gsdd.mjs', 'gsdd.ps1'].map((name) => `/bin/${name} text eol=lf\n`);
+      writeFileSync(join(planningDir, '.gitattributes'), attributes.join(''), { flag: 'wx' });
+    }
 
     if (briefPlan?.skip) {
       console.log(`  - project brief is already ${stateDirName}/PROJECT_BRIEF.md (${briefPlan.skip}; not copied)`);

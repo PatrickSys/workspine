@@ -21,10 +21,17 @@ export function generatedFileHash(path, recorded, actual) {
   return actual;
 }
 
+export function generatedTextMatches(current, content) {
+  const expected = Buffer.from(content);
+  if (current.equals(expected)) return true;
+  // A CR in a shebang becomes part of the interpreter name on Linux.
+  // Keep the entire executable in its rendered form, including shell commands.
+  return !content.startsWith('#!') && normalized(current) === normalized(expected);
+}
+
 export function writeGeneratedText(path, content, options) {
   if (options?.flag !== 'wx' && existsSync(path)) {
-    const current = readFileSync(path);
-    if (normalized(current) === normalized(Buffer.from(content))) return;
+    if (generatedTextMatches(readFileSync(path), content)) return;
   }
   writeFileSync(path, content, options);
 }
