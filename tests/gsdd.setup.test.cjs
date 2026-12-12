@@ -512,6 +512,34 @@ describe('gsdd setup facade', () => {
     assert.deepStrictEqual(snapshotTree(tmpDir), before);
   });
 
+  test('repeating a symlink brief import skips the same file only', async (t) => {
+    if (process.platform === 'win32') return t.skip('requires POSIX symlinks');
+    const args = ['init', '--auto', '--tools', 'claude', '--brief', 'project.md'];
+    const source = path.join(tmpDir, 'project.md');
+    const destination = path.join(tmpDir, '.work/PROJECT_BRIEF.md');
+    writeFile(path.join(tmpDir, 'draft.md'), 'draft');
+    fs.symlinkSync('draft.md', source);
+    const first = await runCliAsMain(tmpDir, args);
+    assert.strictEqual(first.exitCode, 0, first.output);
+    const target = fs.readlinkSync(destination);
+    const repeat = await runCliAsMain(tmpDir, args);
+    assert.strictEqual(repeat.exitCode, 0, repeat.output);
+    assert.match(repeat.output, /same file; not copied/);
+    assert.strictEqual(fs.readlinkSync(destination), target);
+    assert.strictEqual(fs.readFileSync(destination, 'utf8'), 'draft');
+
+    fs.unlinkSync(source);
+    writeFile(source, 'other draft');
+    for (const dangling of [false, true]) {
+      if (dangling) fs.unlinkSync(path.join(tmpDir, 'draft.md'));
+      const before = snapshotTree(tmpDir);
+      const refused = await runCliAsMain(tmpDir, args);
+      assert.strictEqual(refused.exitCode, 1, refused.output);
+      assert.match(refused.stderr, /PROJECT_BRIEF\.md must be a regular file/);
+      assert.deepStrictEqual(snapshotTree(tmpDir), before);
+    }
+  });
+
   test('a successful migration keeps a recoverable copy of a replaced brief', async () => {
     const original = Buffer.from([0, 13, 10, 255]);
     writeFile(path.join(tmpDir, '.planning/config.json'), '{"initVersion":"v1.1"}');

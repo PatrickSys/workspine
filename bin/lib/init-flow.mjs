@@ -158,8 +158,10 @@ function planBriefImport({ cwd, planningDir, stateDirName }, source, isMigration
   const destination = join(planningDir, 'PROJECT_BRIEF.md');
   const stat = lstatSync(destination, { throwIfNoEntry: false });
   if (!stat) return { destination };
+  // cpSync preserves a source symlink. Allow a repeat only as a no-op when
+  // it still resolves to the same file. Never write through a linked brief.
+  if (existsSync(destination) && isSameFile(source, destination)) return { skip: 'same file' };
   if (!stat.isFile()) throw new Error(`Refusing --brief: ${relativePath} must be a regular file.`);
-  if (isSameFile(source, destination)) return { skip: 'same file' };
   const currentHash = fileHash(destination);
   const sourceHash = fileHash(source);
   if (currentHash === sourceHash) return { skip: 'identical contents' };
