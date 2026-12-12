@@ -22,6 +22,7 @@ import {
   resolveGlobalInstallRoots,
 } from './global-install.mjs';
 import {
+  MISSING_CONFIG_REPAIR,
   preflightLocalInitRepair,
   preflightLocalUpdateRepair,
 } from './init-flow.mjs';
@@ -238,12 +239,15 @@ export function buildHealthReport(ctx, healthArgs = []) {
 
     // Pre-init guard
     if (!existsSync(join(planningDir, 'config.json'))) {
+      const existing = state.status === 'current';
+      const fix = existing ? MISSING_CONFIG_REPAIR : 'Run `npx -y workspine setup`';
+      const message = `${statePath(stateDirName, 'config.json')} missing`;
       return {
         status: 'broken',
-        errors: [{ id: 'E1', severity: 'ERROR', message: `${statePath(stateDirName, 'config.json')} missing`, fix: 'Run `npx -y workspine setup`' }],
+        errors: [{ id: 'E1', severity: 'ERROR', message, fix }],
         warnings,
         info: [],
-        humanMessage: 'Not initialized. Run `npx -y workspine setup`.',
+        humanMessage: existing ? `${message}. ${fix}` : `Not initialized. ${fix}.`,
       };
     }
 

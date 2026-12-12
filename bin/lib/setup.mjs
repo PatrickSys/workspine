@@ -1,7 +1,7 @@
 import { existsSync, lstatSync, statSync } from 'fs';
 import { join, resolve } from 'path';
 import { spawnSync } from 'child_process';
-import { createCmdInit } from './init-flow.mjs';
+import { createCmdInit, MISSING_CONFIG_REPAIR } from './init-flow.mjs';
 import { createCmdInstall, resolveGlobalInstallRoots } from './global-install.mjs';
 import { promptConfirm, promptMultiSelect } from './init-prompts.mjs';
 import { parseFlagValue } from './cli-utils.mjs';
@@ -178,6 +178,10 @@ export function createCmdSetup(ctx) {
     if (state.status === 'current' && action !== 'resume') {
       if (recovery.legacyLauncher) {
         return fail(`${LEGACY_LAUNCHER_WARNING} ${LEGACY_LAUNCHER_REPAIR}`);
+      }
+      if (!existsSync(join(state.dir, 'config.json'))) {
+        console.log(`Workspine state already exists at ${root}. No files were written. ${MISSING_CONFIG_REPAIR}`);
+        return;
       }
       const removedMarker = !dryRun && clearStaleMigrationRecord(state, recovery);
       reportMigrationOriginals(root);
