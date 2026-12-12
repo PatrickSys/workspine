@@ -234,6 +234,34 @@ describe('gsdd setup facade', () => {
     }
   });
 
+  test('init retries after a missing launcher could not be restored', (t) => {
+    if (process.platform === 'win32' || process.getuid?.() === 0) return t.skip('requires non-root POSIX permissions');
+    const cli = (args) => runInstalled(path.join(ROOT, 'bin/gsdd.mjs'), tmpDir, args);
+    const setup = cli(['setup', '--yes']);
+    assert.strictEqual(setup.status, 0, setup.stdout + setup.stderr);
+    const bin = path.join(tmpDir, '.work/bin');
+    const launcher = path.join(bin, 'gsdd');
+    const governance = path.join(tmpDir, 'AGENTS.md');
+    const initArgs = ['init', '--auto', '--tools', 'agents'];
+    fs.unlinkSync(launcher);
+    fs.chmodSync(bin, 0o555);
+    try {
+      const failed = cli(initArgs);
+      assert.strictEqual(failed.status, 1, failed.stdout + failed.stderr);
+      assert.match(failed.stderr, /EACCES.*\.work\/bin\/gsdd/);
+    } finally {
+      fs.chmodSync(bin, 0o755);
+    }
+    const governanceWrittenOnFailure = fs.existsSync(governance);
+    const retry = cli(initArgs);
+    assert.strictEqual(retry.status, 0, retry.stdout + retry.stderr);
+    assert.ok(!governanceWrittenOnFailure, 'the failed init should leave governance untouched');
+    assert.ok(fs.existsSync(launcher));
+    assert.ok(fs.existsSync(governance));
+    const manifest = JSON.parse(fs.readFileSync(path.join(tmpDir, '.work/generation-manifest.json')));
+    assert.ok(Object.hasOwn(manifest.adapterFiles, 'AGENTS.md'));
+  });
+
   test('nested setup preview and consent name both root files', async () => {
     execFileSync('git', ['init', '-q'], { cwd: tmpDir });
     const sub = path.join(tmpDir, 'sub');
