@@ -1056,9 +1056,10 @@ function normalizeLifecyclePath(value) {
 
 function readArtifactMetadata(filePath) {
   const content = readFileSync(filePath, 'utf8');
+  const source = content.replace(/^\uFEFF/, '');
   const metadata = {};
-  const frontmatter = content.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
-  const lines = frontmatter ? frontmatter[1].split(/\r?\n/) : markdownLinesOutsideFences(content);
+  const frontmatter = source.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
+  const lines = frontmatter ? frontmatter[1].split(/\r?\n/) : markdownLinesOutsideFences(source);
   for (const line of lines) {
     const match = line?.match(/^(status|result|approved|approval_status|authority|approved_by|completed|verification_status)\s*:\s*(.*?)\s*$/i);
     if (!match) continue;

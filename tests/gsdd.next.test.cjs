@@ -2445,8 +2445,15 @@ describe('next command routing', () => {
       assert.deepStrictEqual(fs.readFileSync(statePath), before);
     }
 
-    writeFile(verification, 'status: passed\n');
-    assert.strictEqual((await runJson(audit)).state.current_state, 'audit');
+    for (const content of [
+      'status: passed\n',
+      '\uFEFFstatus: passed\n',
+      '\uFEFF---\r\nstatus: passed\r\n---\r\nstatus: failed\r\n',
+    ]) {
+      writeFile(verification, content);
+      assert.strictEqual((await runJson(audit)).state.current_state, 'audit');
+      assert.strictEqual(fs.readFileSync(path.join(tmpDir, verification), 'utf8'), content);
+    }
   });
 
   test('approved PLAN transitions execute before implementation and verify only after complete SUMMARY', async () => {
