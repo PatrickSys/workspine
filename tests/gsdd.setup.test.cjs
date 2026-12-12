@@ -352,6 +352,36 @@ describe('gsdd setup facade', () => {
     assert.deepStrictEqual(snapshotTree(tmpDir), before);
   });
 
+  test('repeating a brief import refuses to discard later project edits', async () => {
+    const args = ['init', '--auto', '--tools', 'claude', '--brief', 'project.md'];
+    const brief = path.join(tmpDir, '.work/PROJECT_BRIEF.md');
+    writeFile(path.join(tmpDir, 'project.md'), 'draft\n');
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const result = await runCliAsMain(tmpDir, args);
+      assert.strictEqual(result.exitCode, 0, result.output);
+      assert.strictEqual(fs.readFileSync(brief, 'utf8'), 'draft\n');
+    }
+    writeFile(brief, 'approved changes from owner\n');
+    const before = snapshotTree(tmpDir);
+    const result = await runCliAsMain(tmpDir, args);
+    assert.strictEqual(result.exitCode, 1, result.output);
+    assert.match(result.stderr, /PROJECT_BRIEF\.md.*--brief/);
+    assert.deepStrictEqual(snapshotTree(tmpDir), before);
+  });
+
+  test('a successful migration keeps a recoverable copy of a replaced brief', async () => {
+    const original = Buffer.from([0, 13, 10, 255]);
+    writeFile(path.join(tmpDir, '.planning/config.json'), '{"initVersion":"v1.1"}');
+    writeFile(path.join(tmpDir, '.planning/PROJECT_BRIEF.md'), original);
+    writeFile(path.join(tmpDir, 'replacement.md'), 'new brief\n');
+    const result = await runCliAsMain(tmpDir, ['init', '--migrate', '--auto', '--tools', 'agents', '--brief', 'replacement.md']);
+    assert.strictEqual(result.exitCode, 0, result.output);
+    assert.strictEqual(fs.readFileSync(path.join(tmpDir, '.work/PROJECT_BRIEF.md'), 'utf8'), 'new brief\n');
+    const backup = result.stdout.match(/\.work\/\.local\/template-recovery\/[a-f0-9]+\.original/);
+    assert.ok(backup, result.output);
+    assert.deepStrictEqual(fs.readFileSync(path.join(tmpDir, backup[0])), original);
+  });
+
   test('migration retains the original brief on disk when rollback cannot restore it', async () => {
     const legacy = path.join(tmpDir, '.planning');
     const work = path.join(tmpDir, '.work');
