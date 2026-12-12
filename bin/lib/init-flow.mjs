@@ -1,4 +1,5 @@
 import { existsSync, lstatSync, readFileSync, realpathSync, readdirSync, statSync } from 'fs';
+import { createHash } from 'crypto';
 import { dirname, join, isAbsolute, relative, resolve, sep } from 'path';
 import { writeFileAtomic } from './atomic-write.mjs';
 import { chmodSync, cpSync, createMigrationWriteJournal, listMigrationRecoveryDirectories, migrationRecoveryListingError, mkdirSync, unlinkSync, writeFileSync } from './migration-writes.mjs';
@@ -19,6 +20,7 @@ import {
   buildManifest,
   fileHash,
   planAdapterGeneration,
+  planFileRecovery,
   readManifest,
   writeManifest,
 } from './manifest.mjs';
@@ -497,6 +499,7 @@ export function createCmdInit(ctx) {
       interactiveSession.adapterTargets,
     );
     let adapterPlan;
+    let helperPlan;
     try {
       adapterPlan = planAdapterGeneration({
         cwd: initCtx.cwd,
@@ -505,7 +508,8 @@ export function createCmdInit(ctx) {
         manifest: readManifest(planningDir),
         stateDirName,
       });
-      preflightPlanningCliHelpersReadOnly(initCtx);
+      helperPlan = preflightPlanningCliHelpersReadOnly(initCtx);
+      adapterPlan.changes.push(...helperPlan.changes);
       recordHistoricalMigrationCompletion(planningDir, recovery);
       clearStaleMigrationRecord(state, recovery);
       applyAdapterRecovery(adapterPlan);
@@ -557,7 +561,7 @@ export function createCmdInit(ctx) {
     generateOpenStandardSkills(initCtx.cwd, initCtx.workflows, { stateDirName });
     console.log('  - generated open-standard skills (.agents/skills/work-*)');
 
-    const runtimeGeneration = generatePlanningCliHelpers(initCtx);
+    const runtimeGeneration = generatePlanningCliHelpers(initCtx, helperPlan);
     console.log(`  - generated local workflow helpers (${stateDirName}/bin/gsdd*)`);
 
     const continuity = ensureWorkStructure(initCtx.cwd, {
@@ -661,6 +665,7 @@ export function createCmdUpdate(ctx) {
 
     let updated = false;
     let runtimeGeneration = null;
+    let helperPlan;
 
     let templateOwnership = null;
     try {
@@ -685,7 +690,8 @@ export function createCmdUpdate(ctx) {
       const templatePlan = doTemplates && existsSync(planningDir)
         ? planTemplateRefresh({ ...ctx, isDry })
         : null;
-      preflightPlanningCliHelpersReadOnly(ctx);
+      helperPlan = preflightPlanningCliHelpersReadOnly(ctx);
+      adapterPlan.changes.push(...helperPlan.changes);
       if (!isDry) {
         recordHistoricalMigrationCompletion(planningDir, recovery);
         clearStaleMigrationRecord(state, recovery);
@@ -718,7 +724,7 @@ export function createCmdUpdate(ctx) {
       if (isDry) {
         console.log(`  - would update local workflow helpers (${stateDirName}/bin/gsdd*)`);
       } else {
-        runtimeGeneration = generatePlanningCliHelpers(ctx);
+        runtimeGeneration = generatePlanningCliHelpers(ctx, helperPlan);
       }
       updated = true;
     }
@@ -791,7 +797,7 @@ function generateOpenStandardSkills(cwd, workflows, { stateDirName = '.work' } =
   }
 }
 
-function generatePlanningCliHelpers({ packageName, packageVersion, planningDir, stateDirName = '.work' }) {
+function generatePlanningCliHelpers({ packageName, packageVersion, planningDir, stateDirName = '.work' }, helperPlan) {
   const entries = buildPlanningCliHelperEntries({
     packageName,
     packageVersion,
@@ -806,7 +812,11 @@ function generatePlanningCliHelpers({ packageName, packageVersion, planningDir, 
     assertSameManagedRuntimeRoots(preflight.runtimeContext, currentContext);
     // Best effort only: portable Node cannot close a hostile replacement race after this check.
     assertSafeGeneratedRuntimeHelperTarget(currentContext, absolutePath, entry.relativePath, false);
-    writeFileSync(absolutePath, entry.content);
+    const previousHash = helperPlan.existing.get(entry.relativePath);
+    if (previousHash && fileHash(absolutePath) !== previousHash) {
+      refuseGeneratedRuntimeHelperWrite(entry.relativePath, 'file changed since preflight');
+    }
+    writeFileSync(absolutePath, entry.content, { flag: previousHash ? 'w' : 'wx' });
     if (!absolutePath.endsWith('.cmd')) {
       chmodSync(absolutePath, 0o755);
     }
@@ -861,10 +871,12 @@ function managedRuntimeContext(planningDir) {
 }
 
 function preflightPlanningCliHelpersReadOnly({ packageName, packageVersion, planningDir, stateDirName = '.work' }) {
-  if (!existsSync(planningDir)) return;
+  const plan = { existing: new Map(), changes: [] };
+  if (!existsSync(planningDir)) return plan;
   const entries = buildPlanningCliHelperEntries({ packageName, packageVersion, stateDirName });
   const runtimeContext = managedRuntimeContext(planningDir);
-  if (!runtimeContext.realRuntimeRoot) return;
+  if (!runtimeContext.realRuntimeRoot) return plan;
+  const owned = readManifest(planningDir)?.runtimeHelpers;
 
   for (const entry of entries) {
     const absolutePath = resolve(planningDir, entry.relativePath);
@@ -903,7 +915,24 @@ function preflightPlanningCliHelpersReadOnly({ packageName, packageVersion, plan
     }
     if (missingParent) continue;
     assertSafeGeneratedRuntimeHelperTarget(runtimeContext, absolutePath, entry.relativePath, false);
+    const stat = lstatSync(absolutePath, { throwIfNoEntry: false });
+    if (!stat) continue;
+    const previous = owned?.[entry.relativePath];
+    if (!/^[a-f0-9]{64}$/.test(previous ?? '')) {
+      throw new Error(`Refusing to replace ${stateDirName}/${entry.relativePath} without manifest ownership. Move the file aside and retry.`);
+    }
+    if (stat.nlink > 1) refuseGeneratedRuntimeHelperWrite(entry.relativePath, 'target has multiple hard links');
+    const currentHash = fileHash(absolutePath);
+    plan.existing.set(entry.relativePath, currentHash);
+    if (currentHash === previous) continue;
+    const sourceHash = createHash('sha256').update(entry.content).digest('hex');
+    if (currentHash === sourceHash) continue;
+    plan.changes.push(planFileRecovery({
+      workspaceRoot: dirname(planningDir), planningDir, stateDirName, absolutePath,
+      relativePath: `${stateDirName}/${entry.relativePath}`, currentHash, sourceHash,
+    }));
   }
+  return plan;
 }
 
 function directoryIdentity(stat) {

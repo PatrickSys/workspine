@@ -206,6 +206,25 @@ describe('generation manifest', () => {
     assert.deepStrictEqual(snapshotTree(tmpDir), before);
   });
 
+  test('update preserves byte-exact edits to an owned helper before refreshing it', async () => {
+    await initProject();
+    const target = '.work/bin/gsdd.ps1';
+    const original = Buffer.from('# local script\r\n');
+    fs.writeFileSync(path.join(tmpDir, target), original);
+    const before = snapshotTree(tmpDir);
+    const dry = await runCliAsMain(tmpDir, ['update', '--dry-run']);
+    assert.strictEqual(dry.exitCode, 0, dry.output);
+    assert.deepStrictEqual(snapshotTree(tmpDir), before);
+    const result = await runCliAsMain(tmpDir, ['update']);
+    assert.strictEqual(result.exitCode, 0, result.output);
+    const dir = path.join(tmpDir, '.work/.local/template-recovery');
+    const receipt = fs.readdirSync(dir).filter((file) => file.endsWith('.json'))
+      .map((file) => readJson(path.join(dir, file))).find((entry) => entry.targetPath === target);
+    assert.strictEqual(receipt.oldHash, sha256(original));
+    assert.deepStrictEqual(fs.readFileSync(path.join(tmpDir, receipt.recoveryPath)), original);
+    assert.strictEqual(receipt.newHash, sha256(fs.readFileSync(path.join(tmpDir, target))));
+  });
+
   test('modified generated adapter gets byte-exact recovery before replacement', async () => {
     await initProjectWithArgs('--auto', '--tools', 'all');
     const targetPath = '.claude/skills/work-plan/SKILL.md';
