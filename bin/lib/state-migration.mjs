@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'crypto';
-import { lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'fs';
+import { lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'fs';
 import { hostname } from 'os';
 import { basename, isAbsolute, join, relative, resolve, sep } from 'path';
 import { isDeepStrictEqual } from 'util';
@@ -87,16 +87,30 @@ function migrationReceiptStatus(workDir, receipt) {
   return hasHistoricalGeneration(workDir, receipt) ? 'historical' : 'unverified';
 }
 
+function readLinkedManifest(workDir, manifestPath) {
+  const target = realpathSync.native(manifestPath);
+  const delta = relative(realpathSync.native(workDir), target);
+  if (!delta || delta === '..' || delta.startsWith(`..${sep}`) || isAbsolute(delta)) return null;
+  if (!lstatSync(target).isFile()) return null;
+  return JSON.parse(readFileSync(target, 'utf8'));
+}
+
 function hasHistoricalGeneration(workDir, receipt) {
   // A manifest-owned .work launcher is evidence of the final generation pass.
   const helper = 'bin/gsdd.mjs';
-  if (!statSync(join(workDir, 'generation-manifest.json'), { throwIfNoEntry: false })?.isFile()) return false;
-  const manifest = readManifest(workDir);
+  const manifestPath = join(workDir, 'generation-manifest.json');
+  const stat = lstatSync(manifestPath, { throwIfNoEntry: false });
+  const linked = stat?.isSymbolicLink();
+  if (!linked && !stat?.isFile()) return false;
+  const manifest = linked ? readLinkedManifest(workDir, manifestPath) : readManifest(workDir);
   const expectedHash = manifest?.runtimeHelpers?.[helper];
   if (typeof expectedHash !== 'string') return false;
+  // Workspaces share launcher bytes. Linked manifests must also pass v0.36.0's date check.
+  if (linked && (typeof manifest.generatedAt !== 'string' || typeof receipt.migrated_at !== 'string')) return false;
   const generated = Date.parse(manifest.generatedAt);
   const migrated = Date.parse(receipt.migrated_at);
   if (!Number.isFinite(generated) || !Number.isFinite(migrated)) return false;
+  if (linked && generated < migrated) return false;
   const bin = lstatSync(join(workDir, 'bin'), { throwIfNoEntry: false });
   if (bin && !bin.isDirectory()) return false;
   const helperPath = join(workDir, helper);
