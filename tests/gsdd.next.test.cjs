@@ -1750,6 +1750,40 @@ describe('next command routing', () => {
     assert.strictEqual((await next()).route_kind, 'brownfield_change_verification');
   });
 
+  for (const [stop, option, message] of [
+    ['ask_user', '--question', 'Retry?'],
+    ['blocked', '--reason', 'Waiting'],
+  ]) {
+    test(`next preserves ${stop} after replanning recorded brownfield gaps`, async () => {
+      await initWork();
+      const change = '.work/brownfield-change/CHANGE.md';
+      const verification = '.work/brownfield-change/VERIFICATION.md';
+      const transition = (target, ...args) => runJson(['lifecycle-transition', target, '--plan', change, '--json', ...args]);
+      const next = () => runJson(['next', '--json']);
+      writeFile(change, brownfieldChange());
+      await transition('plan', '--authority', 'workflow');
+      await transition('approve', '--authority', 'owner', '--approval-ref', 'owner-initial');
+      await transition('execute', '--authority', 'workflow');
+      writeFile(change, brownfieldChange({ posture: 'ready_for_verification' }));
+      writeFile(verification, brownfieldVerification('complete'));
+      await transition('verify', '--artifact', verification, '--authority', 'workflow');
+      writeFile(verification, brownfieldVerification('gaps_found').replace('- None.', '- A required check failed.'));
+      await transition('fix_gaps', '--artifact', verification, '--authority', 'workflow');
+      writeFile(change, brownfieldChange());
+      await transition('plan', '--authority', 'workflow');
+      await runJson(['lifecycle-transition', stop, option, message, '--json']);
+
+      const result = await next();
+      assert.strictEqual(result.state, stop);
+      assert.strictEqual(result.next_command, null);
+      assert.strictEqual(result.requires_user, stop === 'ask_user');
+      if (stop === 'ask_user') assert.strictEqual(result.questions[0].question, message);
+
+      await transition('plan', '--authority', 'workflow');
+      assert.strictEqual((await next()).state, 'plan');
+    });
+  }
+
   test('next does not advertise execution after approved brownfield bytes change', async () => {
     await initWork();
     const changePath = '.work/brownfield-change/CHANGE.md';

@@ -269,6 +269,16 @@ function brownfieldLifecycleRoute(context) {
       artifacts_to_read: evidence, artifacts_to_write: [statePath(context, 'brownfield-change/CHANGE.md')], requires_user: false,
     };
   }
+  const stop = routeFromWorkflowStop(workflow);
+  if (stop && stop.state === workflow.current_state) {
+    return {
+      ...stop,
+      authority: 'brownfield_change',
+      route_kind: stop.state,
+      artifacts_to_read: [statePath(context, 'state.json')],
+      requires_user: stop.state === 'ask_user',
+    };
+  }
   if (change.currentStatus === 'closed' && workflow.verification?.status === 'passed') {
     return {
       state: 'complete', reason: 'The bounded brownfield change is verified and explicitly closed; leave the lane.',
@@ -341,9 +351,7 @@ function brownfieldLifecycleRoute(context) {
   return null;
 }
 
-function routeFromStateObject(stateValue, workDir) {
-  const state = stateValue || {};
-  const workflow = state.workflow || state.milestone || state;
+function routeFromWorkflowStop(workflow) {
   if (workflow.status === 'paused') return { state: 'pause', reason: 'Local `.work/state.json` marks work as paused.' };
   if (workflow.status === 'blocked') return { state: 'blocked', reason: 'Local `.work/state.json` marks work as blocked.' };
   if (workflow.human_gate && workflow.human_gate.approved !== true) {
@@ -353,6 +361,14 @@ function routeFromStateObject(stateValue, workDir) {
       questions: workflow.human_gate.question ? [workflow.human_gate] : [],
     };
   }
+  return null;
+}
+
+function routeFromStateObject(stateValue, workDir) {
+  const state = stateValue || {};
+  const workflow = state.workflow || state.milestone || state;
+  const stop = routeFromWorkflowStop(workflow);
+  if (stop) return stop;
   const plan = workflow.plan?.path || workflow.plan?.identity || null;
   const currentPlanApproval = Boolean(plan && workDir && hasDurableWorkflowApproval(workDir, plan, stateValue));
   if (currentPlanApproval && workflow.execution?.status !== 'complete') {
