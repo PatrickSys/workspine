@@ -90,6 +90,7 @@ function writeAlignedTruthFixtures() {
 | W11 | WARN | x |
 | W13 | WARN | x |
 | W14 | WARN | x |
+| W15 | WARN | x |
 | I1 | INFO | x |
 | I2 | INFO | x |
 | I3 | INFO | x |

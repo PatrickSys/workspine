@@ -23,6 +23,7 @@ import {
 } from './global-install.mjs';
 import {
   MISSING_CONFIG_REPAIR,
+  documentTrackingConflict,
   preflightLocalInitRepair,
   preflightLocalUpdateRepair,
 } from './init-flow.mjs';
@@ -235,7 +236,7 @@ export function buildHealthReport(ctx, healthArgs = []) {
     }
     const cwd = workspaceRoot;
     const frameworkSourceMode = isFrameworkSourceRepo(cwd);
-    const healthCheckIds = ['E1', 'E2', 'E3', 'E4', 'E5', 'E6', 'E7', 'E8', 'E9', 'W1', 'W2', 'W3', 'W4', 'W5', 'W6', ...TRUTH_CHECK_IDS, 'W13', 'W14', 'I1', 'I2', 'I3'];
+    const healthCheckIds = ['E1', 'E2', 'E3', 'E4', 'E5', 'E6', 'E7', 'E8', 'E9', 'W1', 'W2', 'W3', 'W4', 'W5', 'W6', ...TRUTH_CHECK_IDS, 'W13', 'W14', 'W15', 'I1', 'I2', 'I3'];
 
     // Pre-init guard
     if (!existsSync(join(planningDir, 'config.json'))) {
@@ -279,6 +280,14 @@ export function buildHealthReport(ctx, healthArgs = []) {
         severity: 'ERROR',
         message: `${statePath(stateDirName, 'config.json')} is unparseable`,
         fix: `Repair or restore ${statePath(stateDirName, 'config.json')} manually from a trusted copy, then rerun health. Init refuses an invalid existing config rather than replacing it.`,
+      });
+    }
+
+    if (config?.commitDocs === true) {
+      const conflict = documentTrackingConflict(cwd, stateDirName);
+      if (conflict) warnings.push({
+        id: 'W15', severity: 'WARN', message: conflict,
+        fix: 'Review Git ignore rules for project documents or set commitDocs to false for local-only state.',
       });
     }
 

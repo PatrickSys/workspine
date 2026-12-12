@@ -161,6 +161,78 @@ describe('gsdd setup facade', () => {
       cleanup(consumer);
     }
   });
+  test('tracked setup respects effective Git exclusions and later negations', async () => {
+    execFileSync('git', ['init', '-q'], { cwd: tmpDir });
+    const ignore = path.join(tmpDir, '.gitignore');
+    for (const rule of ['/.work/', '.work', '.*', '.work/', '/.work/ROADMAP.md']) {
+      writeFile(ignore, `${rule}\n`);
+      const before = snapshotTree(tmpDir);
+      const setup = await runCliAsMain(tmpDir, ['setup', '--yes']);
+      assert.strictEqual(setup.exitCode, 1, setup.output);
+      assert.match(setup.stderr, /ignored.*commitDocs/);
+      assert.deepStrictEqual(snapshotTree(tmpDir), before);
+      const health = await runCliAsMain(tmpDir, ['health', '--json']);
+      assert.strictEqual(JSON.parse(health.stdout).status, 'broken');
+      const ignored = execFileSync('git', ['check-ignore', '-v', '.work/goal.md', '.work/config.json', '.work/ROADMAP.md'], { cwd: tmpDir, encoding: 'utf8' });
+      assert.match(ignored, /\.work\/ROADMAP\.md/);
+    }
+    writeFile(ignore, '.work/\n!.work/\n');
+    const allowed = await runCliAsMain(tmpDir, ['setup', '--yes']);
+    assert.strictEqual(allowed.exitCode, 0, allowed.output);
+    writeFile(ignore, '/.work/\n');
+    const health = JSON.parse((await runCliAsMain(tmpDir, ['health', '--json'])).stdout);
+    assert.ok(health.warnings.some(({ message }) => /ignored.*commitDocs/.test(message)));
+  });
+
+  test('fresh setup stops before writes on permission errors and can retry', async (t) => {
+    if (process.platform === 'win32' || process.getuid?.() === 0) return t.skip('requires non-root POSIX permissions');
+    for (const target of ['.gitignore', '.agents']) {
+      const root = path.join(tmpDir, target.slice(1));
+      const blocked = path.join(root, target);
+      const directory = target === '.agents';
+      if (directory) fs.mkdirSync(blocked, { recursive: true });
+      else writeFile(blocked, 'foo/\n');
+      fs.chmodSync(blocked, directory ? 0o555 : 0o444);
+      try {
+        const before = snapshotTree(root);
+        const result = runInstalled(path.join(ROOT, 'bin/gsdd.mjs'), root, ['setup', '--yes']);
+        assert.strictEqual(result.status, 1, result.stdout + result.stderr);
+        assert.ok(result.stderr.includes(target), result.stderr);
+        assert.doesNotMatch(result.stderr, /at .*Sync \(/);
+        assert.deepStrictEqual(snapshotTree(root), before);
+      } finally {
+        fs.chmodSync(blocked, directory ? 0o755 : 0o644);
+      }
+      for (const args of [['setup', '--yes'], ['update'], ['init', '--auto', '--tools', 'claude']]) {
+        const result = await runCliAsMain(root, args);
+        assert.strictEqual(result.exitCode, 0, result.output);
+      }
+      assert.ok(fs.existsSync(path.join(root, '.work/generation-manifest.json')));
+    }
+  });
+
+  test('nested setup preview and consent name both root files', async () => {
+    execFileSync('git', ['init', '-q'], { cwd: tmpDir });
+    const sub = path.join(tmpDir, 'sub');
+    fs.mkdirSync(sub);
+    const before = snapshotTree(tmpDir);
+    const dry = await runCliAsMain(sub, ['setup', '--dry-run']);
+    assert.strictEqual(dry.exitCode, 0, dry.output);
+    assert.match(dry.stdout, /goal\.md/);
+    assert.match(dry.stdout, /\.gitignore/);
+    assert.deepStrictEqual(snapshotTree(tmpDir), before);
+    const result = await runPromptedSetup(sub, [], {
+      confirmSetup: async ({ details }) => {
+        assert.match(details.join(' '), /goal\.md/);
+        assert.match(details.join(' '), /\.gitignore/);
+        return true;
+      },
+    });
+    assert.strictEqual(result.exitCode, 0, result.output);
+    for (const file of ['goal.md', '.gitignore']) assert.ok(fs.existsSync(path.join(tmpDir, file)));
+    assert.deepStrictEqual(fs.readdirSync(sub), []);
+  });
+
   test('dry run is zero-write and hidden --dry remains compatible', async () => {
     const before = fs.readdirSync(tmpDir);
     const result = await runCliAsMain(tmpDir, ['setup', '--dry-run']);
