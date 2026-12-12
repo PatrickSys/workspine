@@ -149,6 +149,28 @@ function preflightInitState(ctx, { isAuto, preselectedConfig = null }) {
   return templatePlan;
 }
 
+function planBriefImport({ cwd, planningDir, stateDirName }, source, isMigration) {
+  const relativePath = `${stateDirName}/PROJECT_BRIEF.md`;
+  const destination = join(planningDir, 'PROJECT_BRIEF.md');
+  const stat = lstatSync(destination, { throwIfNoEntry: false });
+  if (!stat) return { destination };
+  if (!stat.isFile()) throw new Error(`Refusing --brief: ${relativePath} must be a regular file.`);
+  if (isSameFile(source, destination)) return { skip: 'same file' };
+  const currentHash = fileHash(destination);
+  const sourceHash = fileHash(source);
+  if (currentHash === sourceHash) return { skip: 'identical contents' };
+  if (!isMigration) {
+    throw new Error(`Refusing to overwrite ${relativePath}. Omit --brief to keep your edits or move the file aside before importing.`);
+  }
+
+  // A legacy import can replace the moved brief. Its rollback journal is
+  // temporary, so retain a verified original even when migration succeeds.
+  const backup = planFileRecovery({
+    workspaceRoot: cwd, planningDir, stateDirName, relativePath, absolutePath: destination, currentHash, sourceHash,
+  });
+  return { destination, backup, currentHash };
+}
+
 function validateMigrationDestinations({ cwd, planningDir, briefSource }) {
   const directories = new Set(['phases', 'research', 'templates', 'templates/roles', 'bin', ...WORK_STRUCTURE_DIRECTORIES]);
   const files = ['config.json', 'generation-manifest.json', 'migration-receipt.json', ...WORK_STRUCTURE_FILES];
@@ -534,6 +556,7 @@ export function createCmdInit(ctx) {
     );
     let adapterPlan;
     let helperPlan;
+    let briefPlan;
     try {
       adapterPlan = planAdapterGeneration({
         cwd: initCtx.cwd,
@@ -542,6 +565,10 @@ export function createCmdInit(ctx) {
         manifest: readManifest(planningDir),
         stateDirName,
       });
+      if (briefSource) {
+        briefPlan = planBriefImport(initCtx, briefSource, isMigration);
+        if (briefPlan.backup) adapterPlan.changes.push(briefPlan.backup);
+      }
       helperPlan = preflightPlanningCliHelpersReadOnly(initCtx);
       adapterPlan.changes.push(...helperPlan.changes);
       recordHistoricalMigrationCompletion(planningDir, recovery);
@@ -581,15 +608,15 @@ export function createCmdInit(ctx) {
     }
     ensureGitignoreEntry(initCtx.cwd, `${stateDirName}/.local/`, `  - ensured ${stateDirName}/.local/ is gitignored`);
 
-    if (briefSource) {
-      const destination = join(planningDir, 'PROJECT_BRIEF.md');
-      // Migration's same-parent rename preserves the brief's device and inode.
-      if (existsSync(destination) && isSameFile(briefSource, destination)) {
-        console.log(`  - project brief is already ${stateDirName}/PROJECT_BRIEF.md (same file; not copied)`);
-      } else {
-        cpSync(briefSource, destination);
-        console.log(`  - copied project brief to ${stateDirName}/PROJECT_BRIEF.md`);
+    if (briefPlan?.skip) {
+      console.log(`  - project brief is already ${stateDirName}/PROJECT_BRIEF.md (${briefPlan.skip}; not copied)`);
+    } else if (briefPlan) {
+      if (briefPlan.backup) {
+        if (fileHash(briefPlan.destination) !== briefPlan.currentHash) throw new Error('Project brief changed since preflight.');
+        console.log(`  - saved previous brief to ${briefPlan.backup.recovery.relativeBytes}`);
       }
+      cpSync(briefSource, briefPlan.destination, { force: Boolean(briefPlan.backup), errorOnExist: true });
+      console.log(`  - copied project brief to ${stateDirName}/PROJECT_BRIEF.md`);
     }
 
     generateOpenStandardSkills(initCtx.cwd, initCtx.workflows, { stateDirName });
