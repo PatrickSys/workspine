@@ -57,6 +57,8 @@ import {
 } from './global-install.mjs';
 import { evaluateGlobalRuntimeFreshness } from './runtime-freshness.mjs';
 
+export const MISSING_CONFIG_REPAIR = 'Restore config.json from backup or run `npx -y workspine init` to recreate it with new settings.';
+
 function printRepoUpdateBoundary(ctx, { failed = false } = {}) {
   console.log(failed
     ? 'Repository update stopped. Global agent surfaces were not changed.'
@@ -689,6 +691,24 @@ export function createCmdUpdate(ctx) {
     const adaptersToUpdate = resolveAdapters(ctx.adapters, platforms);
     const writerPlatforms = [...new Set([...platforms, ...adaptersToUpdate.map((adapter) => adapter.name)])];
     const localAdapterTargets = getLocalAdapterTargets(ctx.adapters, ctx.workflows, writerPlatforms);
+
+    // Agent markers can belong to a project that has never used Workspine.
+    // Never generate project files without a workspace to record ownership.
+    if (state.status === 'fresh' && localAdapterTargets.length > 0) {
+      if (platforms.length || hasGeneratedOpenStandardSkills(ctx.cwd)) {
+        console.error('ERROR: Workspine is not initialized. Run `npx -y workspine setup` first.');
+        process.exitCode = 1;
+      } else {
+        console.log('  - no adapters found to update. Run `npx -y workspine setup` first.');
+        if (isDry) console.log('Dry run complete. No files were written.');
+      }
+      return;
+    }
+    if (state.status === 'current' && existingManifest && !existsSync(join(planningDir, 'config.json'))) {
+      console.error(`ERROR: ${stateDirName}/config.json missing. ${MISSING_CONFIG_REPAIR}`);
+      process.exitCode = 1;
+      return;
+    }
 
     let updated = false;
     let runtimeGeneration = null;

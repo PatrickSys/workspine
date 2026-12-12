@@ -204,6 +204,51 @@ describe('gsdd setup facade', () => {
     }
   });
 
+  test('update before setup cannot orphan files beside an agent marker', async () => {
+    for (const marker of ['CLAUDE.md', '.codex/config.toml']) {
+      const root = path.join(tmpDir, path.basename(marker));
+      writeFile(path.join(root, marker), '');
+      execFileSync('git', ['init', '-q'], { cwd: root });
+      const before = snapshotTree(root);
+      for (const args of [['update'], ['update', '--dry-run']]) {
+        const result = await runCliAsMain(root, args);
+        assert.strictEqual(result.exitCode, 1, result.output);
+        assert.match(result.stderr, /workspine setup/);
+        assert.deepStrictEqual(snapshotTree(root), before);
+      }
+      const health = await runCliAsMain(root, ['health', '--json']);
+      assert.match(JSON.parse(health.stdout).errors[0].fix, /workspine setup/);
+      for (const args of [['setup', '--yes'], ['init', '--auto', '--tools', 'all']]) {
+        const result = await runCliAsMain(root, args);
+        assert.strictEqual(result.exitCode, 0, result.output);
+      }
+      assert.strictEqual(fs.readFileSync(path.join(root, marker), 'utf8'), '');
+    }
+  });
+
+  test('missing config in an existing workspace routes to a working init repair', async () => {
+    const setup = await runCliAsMain(tmpDir, ['setup', '--yes']);
+    assert.strictEqual(setup.exitCode, 0, setup.output);
+    fs.unlinkSync(path.join(tmpDir, '.work/config.json'));
+    const before = snapshotTree(tmpDir);
+    for (const args of [['health', '--json'], ['setup', '--yes'], ['update'], ['health', '--json']]) {
+      const result = await runCliAsMain(tmpDir, args);
+      if (args[0] === 'health') {
+        const issue = JSON.parse(result.stdout).errors[0];
+        assert.strictEqual(issue.id, 'E1');
+        assert.match(issue.fix, /npx -y workspine init/);
+        assert.doesNotMatch(issue.fix, /workspine setup/);
+      } else {
+        assert.match(result.output, /workspine init/);
+        if (args[0] === 'update') assert.strictEqual(result.exitCode, 1, result.output);
+      }
+      assert.deepStrictEqual(snapshotTree(tmpDir), before);
+    }
+    const repaired = runInstalled(path.join(ROOT, 'bin/gsdd.mjs'), tmpDir, ['init']);
+    assert.strictEqual(repaired.status, 0, repaired.stderr);
+    assert.strictEqual(JSON.parse((await runCliAsMain(tmpDir, ['health', '--json'])).stdout).status, 'healthy');
+  });
+
   test('partial current state is zero-write and routes to update/health', async () => {
     writeFile(path.join(tmpDir, '.work', 'config.json'), '{"initVersion":"v1.1"}\n');
     const before = snapshotTree(tmpDir);
