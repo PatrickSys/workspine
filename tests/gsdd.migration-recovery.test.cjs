@@ -203,6 +203,27 @@ test('migration commands agree when an empty legacy probe cannot be verified', a
   }
 });
 
+test('a journaled exclusive write preserves an existing destination', async (t) => {
+  const { writeFileAtomic } = await import('../bin/lib/atomic-write.mjs');
+  const { createMigrationWriteJournal, writeFileSync } = await import('../bin/lib/migration-writes.mjs');
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'workspine-exclusive-write-'));
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const launcher = path.join(cwd, LAUNCHER);
+  fs.mkdirSync(path.dirname(launcher), { recursive: true });
+  fs.writeFileSync(launcher, 'original');
+  const journal = createMigrationWriteJournal(cwd, writeFileAtomic);
+  journal.attach({ migrated_at: 'test', pre_migration_tree_sha256: 'test' });
+
+  assert.throws(() => journal.run(() => writeFileSync(launcher, 'new', { flag: 'wx' })), { code: 'EEXIST' });
+  assert.equal(fs.readFileSync(launcher, 'utf8'), 'original');
+  const newPath = path.join(path.dirname(launcher), 'new.mjs');
+  journal.run(() => writeFileSync(newPath, '6e6577', { flag: 'wx', encoding: 'hex' }));
+  assert.equal(fs.readFileSync(newPath, 'utf8'), 'new');
+  journal.restore();
+  assert.equal(fs.existsSync(newPath), false);
+  assert.equal(fs.readFileSync(launcher, 'utf8'), 'original');
+});
+
 test('retry restores a torn legacy gitignore write only for a verified prefix', async (t) => {
   const { writeFileAtomic } = await import('../bin/lib/atomic-write.mjs');
   const { createMigrationWriteJournal, withMigrationWrite } = await import('../bin/lib/migration-writes.mjs');

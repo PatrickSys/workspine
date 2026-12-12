@@ -95,9 +95,20 @@ function hash(bytes) {
   return createHash('sha256').update(bytes).digest('hex');
 }
 
+function isExclusiveCreate(flag) {
+  const mask = fs.constants.O_CREAT | fs.constants.O_EXCL;
+  return typeof flag === 'number'
+    ? (flag & mask) === mask
+    : typeof flag === 'string' && /^(?:[aw]x|x[aw])\+?$/.test(flag);
+}
+
 export function writeFileSync(path, bytes, ...args) {
   const journal = activeJournal.getStore();
-  if (journal) return journal.replace(path, bytes);
+  if (journal) {
+    const [options] = args;
+    if (isExclusiveCreate(options?.flag)) return journal.createExclusive(path, bytes, options);
+    return journal.replace(path, bytes);
+  }
   return mutate('writeFileSync', path, bytes, ...args);
 }
 
@@ -221,6 +232,21 @@ export function createMigrationWriteJournal(root, replaceFile) {
 
   const journal = {
     tempPath,
+    createExclusive(path, bytes, options) {
+      const output = typeof bytes === 'string' ? Buffer.from(bytes, options.encoding) : bytes;
+      return journal.write(path, (_stat, markChanged) => {
+        const fd = migrationMutation('openSync', path, () => {
+          const descriptor = fs.openSync(path, options.flag, options.mode);
+          markChanged();
+          return descriptor;
+        });
+        try {
+          return migrationMutation('writeFileSync', path, () => fs.writeFileSync(fd, output, options));
+        } finally {
+          fs.closeSync(fd);
+        }
+      }, false, () => hash(output), { trackBeforeWrite: false });
+    },
     replace(path, bytes, mode) {
       return journal.write(path, (stat) => {
         // Rename only requires directory access. Keep the old writer's refusal
@@ -231,7 +257,7 @@ export function createMigrationWriteJournal(root, replaceFile) {
         }));
       }, true, () => hash(bytes));
     },
-    write(path, operation, atomic, expected) {
+    write(path, operation, atomic, expected, { trackBeforeWrite = !atomic } = {}) {
       path = resolve(path);
       missingDirectories(dirname(path));
       const previous = entries.get(path);
@@ -240,9 +266,10 @@ export function createMigrationWriteJournal(root, replaceFile) {
       if (expected) record(path, entry, expected(), atomic);
       // In-place writes may have changed bytes even if they throw. An atomic
       // replacement or unlink only changes the destination on success.
-      if (!atomic) entries.set(path, entry);
-      const result = operation(stat);
-      entries.set(path, entry);
+      const markChanged = () => entries.set(path, entry);
+      if (trackBeforeWrite) markChanged();
+      const result = operation(stat, markChanged);
+      markChanged();
       return result;
     },
     mkdir(path, options) {
