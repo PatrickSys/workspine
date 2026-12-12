@@ -207,6 +207,16 @@ describe('gsdd setup facade', () => {
     assert.deepStrictEqual(snapshotTree(tmpDir), before);
   });
 
+  test('tracked setup probes the future workspace as a Git directory', async () => {
+    execFileSync('git', ['init', '-q'], { cwd: tmpDir });
+    writeFile(path.join(tmpDir, '.gitignore'), '.work\n!.work/\n');
+    const setup = await runCliAsMain(tmpDir, ['setup', '--yes']);
+    assert.strictEqual(setup.exitCode, 0, setup.output);
+    const docs = ['.work/goal.md', '.work/config.json', '.work/ROADMAP.md'];
+    const ignored = spawnSync('git', ['check-ignore', '--', ...docs], { cwd: tmpDir, encoding: 'utf8' });
+    assert.strictEqual(ignored.status, 1, ignored.stdout + ignored.stderr);
+  });
+
   test('fresh setup stops before writes on permission errors and can retry', async (t) => {
     if (process.platform === 'win32' || process.getuid?.() === 0) return t.skip('requires non-root POSIX permissions');
     for (const target of ['.gitignore', '.agents']) {

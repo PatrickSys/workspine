@@ -1459,7 +1459,7 @@ export function documentTrackingConflict(cwd, stateDirName, { creatingWorkIgnore
   // that file, but Git cannot read it if the directory itself is excluded.
   // No such exception exists for config.json or ROADMAP.md.
   const paths = [
-    creatingWorkIgnore ? stateDirName : `${stateDirName}/goal.md`,
+    creatingWorkIgnore ? `${stateDirName}/` : `${stateDirName}/goal.md`,
     `${stateDirName}/config.json`,
     `${stateDirName}/ROADMAP.md`,
   ];
