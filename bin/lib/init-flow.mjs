@@ -2,7 +2,7 @@ import { accessSync, constants, existsSync, lstatSync, readFileSync, realpathSyn
 import { spawnSync } from 'child_process';
 import { createHash } from 'crypto';
 import { dirname, join, isAbsolute, relative, resolve, sep } from 'path';
-import { generatedFileHash, writeGeneratedText } from './generated-text.mjs';
+import { generatedFileHash, generatedTextMatches, writeGeneratedText } from './generated-text.mjs';
 import { writeFileAtomic } from './atomic-write.mjs';
 import { chmodSync, cpSync, createMigrationWriteJournal, listMigrationRecoveryDirectories, migrationRecoveryListingError, mkdirSync, unlinkSync, writeFileSync } from './migration-writes.mjs';
 import {
@@ -542,7 +542,7 @@ export function createCmdInit(ctx) {
         briefPlan = planBriefImport(initCtx, briefSource, isMigration);
         if (briefPlan.backup) adapterPlan.changes.push(briefPlan.backup);
       }
-      helperPlan = preflightPlanningCliHelpersReadOnly(initCtx);
+      helperPlan = preflightPlanningCliHelpersReadOnly(initCtx, { checkWriteAccess: true });
       adapterPlan.changes.push(...helperPlan.changes);
       recordHistoricalMigrationCompletion(planningDir, recovery);
       clearStaleMigrationRecord(state, recovery);
@@ -742,7 +742,7 @@ export function createCmdUpdate(ctx) {
       const templatePlan = doTemplates && existsSync(planningDir)
         ? planTemplateRefresh({ ...ctx, isDry })
         : null;
-      helperPlan = preflightPlanningCliHelpersReadOnly(ctx);
+      helperPlan = preflightPlanningCliHelpersReadOnly(ctx, { checkWriteAccess: !isDry });
       adapterPlan.changes.push(...helperPlan.changes);
       if (!isDry) {
         recordHistoricalMigrationCompletion(planningDir, recovery);
@@ -939,16 +939,32 @@ function managedRuntimeContext(planningDir) {
   };
 }
 
-function preflightPlanningCliHelpersReadOnly({ packageName, packageVersion, planningDir, stateDirName = '.work' }) {
+function requireWriteAccess(path, displayPath, mode) {
+  try {
+    accessSync(path, mode);
+  } catch (error) {
+    throw new Error(`${error.code}: cannot write ${displayPath}. Restore write access and retry.`, { cause: error });
+  }
+}
+
+function preflightPlanningCliHelpersReadOnly(
+  { packageName, packageVersion, planningDir, stateDirName = '.work' },
+  { checkWriteAccess = false } = {},
+) {
   const plan = { existing: new Map(), changes: [] };
   if (!existsSync(planningDir)) return plan;
   const entries = buildPlanningCliHelperEntries({ packageName, packageVersion, stateDirName });
   const runtimeContext = managedRuntimeContext(planningDir);
-  if (!runtimeContext.realRuntimeRoot) return plan;
+  const directoryMode = constants.W_OK | constants.X_OK;
+  if (!runtimeContext.realRuntimeRoot) {
+    if (checkWriteAccess) requireWriteAccess(planningDir, `${stateDirName}/bin/`, directoryMode);
+    return plan;
+  }
   const owned = readManifest(planningDir)?.runtimeHelpers;
 
   for (const entry of entries) {
     const absolutePath = resolve(planningDir, entry.relativePath);
+    const displayPath = `${stateDirName}/${entry.relativePath}`;
     if (!pathIsStrictlyInside(runtimeContext.runtimeRoot, absolutePath)) {
       refuseGeneratedRuntimeHelperWrite(entry.relativePath, 'target must remain inside bin/');
     }
@@ -982,15 +998,20 @@ function preflightPlanningCliHelpersReadOnly({ packageName, packageVersion, plan
         refuseGeneratedRuntimeHelperWrite(entry.relativePath, 'parent resolves outside bin/');
       }
     }
-    if (missingParent) continue;
-    assertSafeGeneratedRuntimeHelperTarget(runtimeContext, absolutePath, entry.relativePath, false);
-    const stat = lstatSync(absolutePath, { throwIfNoEntry: false });
-    if (!stat) continue;
+    if (!missingParent) assertSafeGeneratedRuntimeHelperTarget(runtimeContext, absolutePath, entry.relativePath, false);
+    const stat = missingParent ? null : lstatSync(absolutePath, { throwIfNoEntry: false });
+    if (!stat) {
+      if (checkWriteAccess) requireWriteAccess(dirname(missingParent ? currentPath : absolutePath), displayPath, directoryMode);
+      continue;
+    }
     const previous = owned?.[entry.relativePath];
     if (!/^[a-f0-9]{64}$/.test(previous ?? '')) {
-      throw new Error(`Refusing to replace ${stateDirName}/${entry.relativePath} without manifest ownership. Move the file aside and retry.`);
+      throw new Error(`Refusing to replace ${displayPath} without manifest ownership. Move the file aside and retry.`);
     }
     if (stat.nlink > 1) refuseGeneratedRuntimeHelperWrite(entry.relativePath, 'target has multiple hard links');
+    if (checkWriteAccess && !generatedTextMatches(readFileSync(absolutePath), entry.content)) {
+      requireWriteAccess(absolutePath, displayPath, constants.W_OK);
+    }
     const currentHash = fileHash(absolutePath);
     plan.existing.set(entry.relativePath, currentHash);
     if (generatedFileHash(absolutePath, previous, currentHash) === previous) continue;
@@ -998,7 +1019,7 @@ function preflightPlanningCliHelpersReadOnly({ packageName, packageVersion, plan
     if (generatedFileHash(absolutePath, sourceHash, currentHash) === sourceHash) continue;
     plan.changes.push(planFileRecovery({
       workspaceRoot: dirname(planningDir), planningDir, stateDirName, absolutePath,
-      relativePath: `${stateDirName}/${entry.relativePath}`, currentHash, sourceHash,
+      relativePath: displayPath, currentHash, sourceHash,
     }));
   }
   return plan;
