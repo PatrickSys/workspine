@@ -2,6 +2,7 @@
 
 import { createHash } from 'crypto';
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync } from 'fs';
+import { generatedFileHash } from './generated-text.mjs';
 import { mkdirSync, unlinkSync } from './migration-writes.mjs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'path';
 import { fileURLToPath } from 'url';
@@ -151,7 +152,11 @@ export function hashDirectory(dir, baseDir = dir) {
 
 function hashRelativeFiles(baseDir, relativePaths) {
   const normalizedPaths = [...new Set(relativePaths.map((file) => String(file).replace(/\\/g, '/')))].sort();
-  return Object.fromEntries(normalizedPaths.map((file) => [file, fileHash(join(baseDir, file))]));
+  const previous = readManifest(baseDir)?.runtimeHelpers;
+  return Object.fromEntries(normalizedPaths.map((file) => {
+    const path = join(baseDir, file);
+    return [file, generatedFileHash(path, previous?.[file], fileHash(path))];
+  }));
 }
 
 /**
@@ -530,7 +535,7 @@ export function planAdapterGeneration({ cwd, planningDir, targets, manifest, sta
     }
     const currentHash = fileHash(absolutePath);
     const expectedHash = replacementHashes?.[relativePath] ?? owned.hash;
-    if (currentHash === expectedHash) continue;
+    if (generatedFileHash(absolutePath, expectedHash, currentHash) === expectedHash) continue;
     // Recovery records the source bytes that will actually replace the target,
     // never the stale source hash from the previous manifest generation.
     const sourceHash = currentSourceHash;
@@ -609,7 +614,7 @@ export function buildAdapterOwnership({ cwd, planningDir, targets, existingManif
       adapter: target.adapter,
       source,
       sourceHash,
-      hash: fileHash(absolutePath),
+      hash: generatedFileHash(absolutePath, prior?.hash, fileHash(absolutePath)),
     };
   }
   return {

@@ -1,5 +1,6 @@
 import { existsSync } from 'fs';
-import { mkdirSync, writeFileSync } from '../lib/migration-writes.mjs';
+import { mkdirSync } from '../lib/migration-writes.mjs';
+import { writeGeneratedText } from '../lib/generated-text.mjs';
 import { join } from 'path';
 import {
   PLAN_CHECK_DIMENSIONS,
@@ -187,18 +188,18 @@ function createClaudeAdapter({ cwd, workflows, stateDirName = '.work', renderSki
         const content = workflow.name === 'work-plan'
           ? renderClaudePlanSkill({ stateDirName })
           : renderSkillContent(workflow, { stateDirName });
-        writeFileSync(join(dir, 'SKILL.md'), content);
+        writeGeneratedText(join(dir, 'SKILL.md'), content);
       }
 
       mkdirSync(commandsDir, { recursive: true });
-      writeFileSync(join(commandsDir, 'work-plan.md'), renderClaudePlanCommand());
+      writeGeneratedText(join(commandsDir, 'work-plan.md'), renderClaudePlanCommand());
 
       mkdirSync(agentsDir, { recursive: true });
-      writeFileSync(
+      writeGeneratedText(
         join(agentsDir, `${SUBAGENT_IDS.planChecker}.md`),
         renderClaudePlanChecker(getDelegateContent('plan-checker.md'), checkerModelAlias)
       );
-      writeFileSync(
+      writeGeneratedText(
         join(agentsDir, `${SUBAGENT_IDS.approachExplorer}.md`),
         renderClaudeApproachExplorer(getDelegateContent('approach-explorer.md'), explorerModelAlias)
       );

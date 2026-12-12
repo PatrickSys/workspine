@@ -2,6 +2,7 @@ import { accessSync, constants, existsSync, lstatSync, readFileSync, realpathSyn
 import { spawnSync } from 'child_process';
 import { createHash } from 'crypto';
 import { dirname, join, isAbsolute, relative, resolve, sep } from 'path';
+import { generatedFileHash, writeGeneratedText } from './generated-text.mjs';
 import { writeFileAtomic } from './atomic-write.mjs';
 import { chmodSync, cpSync, createMigrationWriteJournal, listMigrationRecoveryDirectories, migrationRecoveryListingError, mkdirSync, reportMigrationOriginals, syncMigrationDirectory, unlinkSync, writeFileSync } from './migration-writes.mjs';
 import {
@@ -877,7 +878,7 @@ function generateOpenStandardSkills(cwd, workflows, { stateDirName = '.work' } =
   for (const workflow of workflows) {
     const dir = join(cwd, '.agents', 'skills', workflow.name);
     mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, 'SKILL.md'), renderSkillContent(workflow, { stateDirName }));
+    writeGeneratedText(join(dir, 'SKILL.md'), renderSkillContent(workflow, { stateDirName }));
   }
 }
 
@@ -900,7 +901,7 @@ function generatePlanningCliHelpers({ packageName, packageVersion, planningDir, 
     if (previousHash && fileHash(absolutePath) !== previousHash) {
       refuseGeneratedRuntimeHelperWrite(entry.relativePath, 'file changed since preflight');
     }
-    writeFileSync(absolutePath, entry.content, { flag: previousHash ? 'w' : 'wx' });
+    writeGeneratedText(absolutePath, entry.content, { flag: previousHash ? 'w' : 'wx' });
     if (!absolutePath.endsWith('.cmd')) {
       chmodSync(absolutePath, 0o755);
     }
@@ -1008,9 +1009,9 @@ function preflightPlanningCliHelpersReadOnly({ packageName, packageVersion, plan
     if (stat.nlink > 1) refuseGeneratedRuntimeHelperWrite(entry.relativePath, 'target has multiple hard links');
     const currentHash = fileHash(absolutePath);
     plan.existing.set(entry.relativePath, currentHash);
-    if (currentHash === previous) continue;
+    if (generatedFileHash(absolutePath, previous, currentHash) === previous) continue;
     const sourceHash = createHash('sha256').update(entry.content).digest('hex');
-    if (currentHash === sourceHash) continue;
+    if (generatedFileHash(absolutePath, sourceHash, currentHash) === sourceHash) continue;
     plan.changes.push(planFileRecovery({
       workspaceRoot: dirname(planningDir), planningDir, stateDirName, absolutePath,
       relativePath: `${stateDirName}/${entry.relativePath}`, currentHash, sourceHash,
