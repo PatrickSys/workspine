@@ -961,6 +961,7 @@ function preflightPlanningCliHelpersReadOnly(
     return plan;
   }
   const owned = readManifest(planningDir)?.runtimeHelpers;
+  let addsRuntimeHelperOwnership = false;
 
   for (const entry of entries) {
     const absolutePath = resolve(planningDir, entry.relativePath);
@@ -1001,7 +1002,10 @@ function preflightPlanningCliHelpersReadOnly(
     if (!missingParent) assertSafeGeneratedRuntimeHelperTarget(runtimeContext, absolutePath, entry.relativePath, false);
     const stat = missingParent ? null : lstatSync(absolutePath, { throwIfNoEntry: false });
     if (!stat) {
-      if (checkWriteAccess) requireWriteAccess(dirname(missingParent ? currentPath : absolutePath), displayPath, directoryMode);
+      if (checkWriteAccess) {
+        requireWriteAccess(dirname(missingParent ? currentPath : absolutePath), displayPath, directoryMode);
+        addsRuntimeHelperOwnership ||= !Object.hasOwn(owned ?? {}, entry.relativePath);
+      }
       continue;
     }
     const previous = owned?.[entry.relativePath];
@@ -1021,6 +1025,11 @@ function preflightPlanningCliHelpersReadOnly(
       workspaceRoot: dirname(planningDir), planningDir, stateDirName, absolutePath,
       relativePath: displayPath, currentHash, sourceHash,
     }));
+  }
+  // Existing helpers may start importing a new module. Check that the manifest
+  // can record it before publication, whose failure removes unrecorded modules.
+  if (addsRuntimeHelperOwnership) {
+    requireWriteAccess(planningDir, `${stateDirName}/generation-manifest.json`, directoryMode);
   }
   return plan;
 }
