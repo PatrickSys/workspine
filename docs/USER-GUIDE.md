@@ -325,7 +325,7 @@ Details worth knowing before you script it:
 | Command | Purpose |
 |---------|---------|
 | `npx -y workspine setup` | Normal first-use setup for the current repo |
-| `npx -y workspine update [--dry-run]` | Reconcile all manifest-owned repo-local templates, helpers, skills, and adapters from latest sources |
+| `npx -y workspine update [--dry-run]` | Reconcile all manifest-owned repo-local templates, helpers, skills, and adapters from the version you run |
 | `npx -y workspine health [--global]` | Inspect repo-local or global generated surfaces and safe repair guidance |
 | `npx -y workspine init [--tools <platform>]` | Compatibility/advanced setup contract used by automation and targeted repair |
 | `npx -y workspine find-phase [N]` | Show phase info as JSON (for agent consumption) |
@@ -352,7 +352,11 @@ The `gsdd` binary alias was removed in 0.36; if `workspine` is globally installe
 
 Global repair checks remain available as `workspine health --global` and `workspine update --global` (or `-g`).
 
-The supported public CLI/generated helper has default-on update awareness on commands that already write to `.work/`; read-only commands such as `next` and `verify` never check or cache. Eligible commands make sequential/best-effort anonymous npm metadata checks when the contained `.work/.local` cache is writable, with no lock or cross-process concurrency guarantee. It uses a two-second timeout and 64 KiB/normalized-version limits, sends no credentials or repository data, and cache/check failures are nonblocking. Use `--no-update-notice` or `WORKSPINE_UPDATE_AWARENESS=0` (legacy `GSDD_UPDATE_AWARENESS=0`) to opt out. `health` and `update` remain network-free; run `npx -y workspine update` for explicit repair. No native/TUI startup hook, automatic context transfer, runtime parity, or protection against adversarial concurrent cache-path swaps is implied.
+The supported public CLI/generated helper has default-on update awareness on commands that already write to `.work/`; read-only commands such as `next` and `verify` never check or cache. Eligible commands make sequential/best-effort anonymous npm metadata checks when the contained `.work/.local` cache is writable, with no lock or cross-process concurrency guarantee. It uses a two-second timeout and 64 KiB/normalized-version limits, sends no credentials or repository data, and cache/check failures are nonblocking. Use `--no-update-notice` or `WORKSPINE_UPDATE_AWARENESS=0` (legacy `GSDD_UPDATE_AWARENESS=0`) to opt out. The Workspine `health` and `update` commands are network-free. `npx` may contact the npm registry to resolve or download Workspine. No native/TUI startup hook, automatic context transfer, runtime parity, or protection against adversarial concurrent cache-path swaps is implied.
+
+With a local dependency, `npx -y workspine update` can run an older version and downgrade generated files.
+For the latest published release, use `npx -y workspine@latest health` and `npx -y workspine@latest update`.
+Use the same version for any repair command that health recommends.
 
 Browser-proof contract migration: `update` refreshes templates, skills,
 adapters, and helper code, but it does not rewrite historical phase artifacts.
@@ -367,7 +371,7 @@ Normal user flow:
 1. Run `npx -y workspine setup`.
 2. Enter workflows through your runtime surface: `/work-*` or `$work-*`.
 3. Use `npx -y workspine health` to check repo-local generated surfaces.
-4. Use `npx -y workspine update` when repo-local generated surfaces drift or you want the latest shipped output.
+4. Run `npx -y workspine update` to repair files with the selected version or `npx -y workspine@latest update` to upgrade.
 5. For personal global installs, run `npx -y workspine health --global`. It recommends `npx -y workspine update --global` only when every discovered issue is safe to reconcile; otherwise resolve the named ownership/filesystem blocker manually. Use `npx -y workspine install --global --tools <targets>` for a fresh or explicitly scoped install.
 
 Surface split:

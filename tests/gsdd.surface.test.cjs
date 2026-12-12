@@ -174,6 +174,48 @@ describe('public surface language gate', () => {
     assert.doesNotMatch(readme, /—/, 'README must not contain em dashes');
   });
 
+  test('published release instructions request latest and explain local npm resolution', () => {
+    const readme = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8');
+    assert.match(readme, /npx -y workspine@latest setup/);
+    assert.match(readme, /npx -y workspine@latest health/);
+    for (const file of ['README.md', 'docs/USER-GUIDE.md', 'docs/RUNTIME-SUPPORT.md']) {
+      const text = fs.readFileSync(path.join(ROOT, file), 'utf8');
+      assert.match(text, /npx -y workspine@latest update/, file);
+      assert.match(text, /local (dependency|version|install)/i, file);
+      assert.match(text, /npx`? (may|can) contact the (npm )?registry/i, file);
+      assert.doesNotMatch(text, /Both are network-free|This installs npm's published `latest`/i, file);
+    }
+  });
+
+  test('installed browser proof guidance resolves to local failure definitions', (t) => {
+    for (const flags of [[], ['--all']]) {
+      const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'workspine-proof-'));
+      t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+      for (const args of [['setup', ...flags, '--yes'], ['update']]) {
+        const result = spawnSync(process.execPath, [path.join(ROOT, 'bin/gsdd.mjs'), ...args], { cwd, encoding: 'utf8' });
+        assert.strictEqual(result.status, 0, result.stderr);
+        const template = '.work/templates/ui-proof.md';
+        const text = fs.readFileSync(path.join(cwd, template), 'utf8');
+        assert.doesNotMatch(text, /distilled\/references\/proof-rules\.md/);
+        const causes = ['product_bug', 'missing_infra', 'flaky_harness', 'ambiguous_spec'];
+        for (const cause of causes) assert.ok(text.includes('`' + cause + '`'), cause);
+        for (const [skill, role] of [['execute', 'executor'], ['verify', 'verifier']]) {
+          const files = [`.agents/skills/work-${skill}/SKILL.md`, `.work/templates/roles/${role}.md`];
+          if (flags.length) files.push(`.claude/skills/work-${skill}/SKILL.md`, `.opencode/commands/work-${skill}.md`);
+          for (const file of files) {
+            const content = fs.readFileSync(path.join(cwd, file), 'utf8');
+            assert.doesNotMatch(content, /distilled\/references\/proof-rules\.md/, file);
+            if (file.startsWith('.work/templates/roles/')) {
+              assert.ok(content.includes(template), file);
+            } else {
+              for (const cause of causes) assert.ok(content.includes('`' + cause + '`'), file + ' ' + cause);
+            }
+          }
+        }
+      }
+    }
+  });
+
   test('first-use surfaces lead with the owner-controlled plan, execute, and verify loop', async () => {
     const readme = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8');
     const guide = fs.readFileSync(path.join(ROOT, 'docs', 'USER-GUIDE.md'), 'utf8');
