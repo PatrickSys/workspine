@@ -4074,6 +4074,15 @@ describe('G55 - Browser Proof Contract', () => {
       'observation-record.md must point failed or partial proof to proof-rules.md.');
   });
 
+  test('execute and verify explain every browser proof failure cause in the workflow', () => {
+    const causes = [...proofRules.matchAll(/^- `([a-z_]+)`: /gm)].map((match) => match[1]);
+    assert.ok(causes.length >= 4);
+    for (const workflow of [executeContent, verifyContent]) {
+      for (const cause of causes) assert.ok(workflow.includes('`' + cause + '`'), cause);
+      assert.doesNotMatch(workflow, /distilled\/references\/proof-rules\.md/);
+    }
+  });
+
   test('workflow and role sources preserve browser-proof planning execution and verification contracts', () => {
     assert.match(planContent, /<browser_proof_planning>/, 'plan.md must include browser-proof planning contract.');
     assert.match(planContent, /browser_proof_required[\s\S]*browser_proof_rationale/, 'plan.md must require browser-proof declaration fields.');
