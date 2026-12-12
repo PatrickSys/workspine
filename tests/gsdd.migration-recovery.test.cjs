@@ -203,6 +203,48 @@ test('migration commands agree when an empty legacy probe cannot be verified', a
   }
 });
 
+test('retry restores a torn legacy gitignore write only for a verified prefix', async (t) => {
+  const { writeFileAtomic } = await import('../bin/lib/atomic-write.mjs');
+  const { createMigrationWriteJournal, withMigrationWrite } = await import('../bin/lib/migration-writes.mjs');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'workspine-gitignore-retry-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const original = 'node_modules/\n';
+  for (const commitDocs of [true, false]) {
+    const cwd = path.join(root, `partial-gitignore-${commitDocs}`);
+    fs.mkdirSync(path.join(cwd, '.planning'), { recursive: true });
+    writeJson(path.join(cwd, '.planning', 'config.json'), { initVersion: 'v1.1', commitDocs });
+    const gitignore = path.join(cwd, '.gitignore');
+    fs.writeFileSync(gitignore, original);
+    expectStatus(await cli(MAIN_CLI, MIGRATE, cwd, renameHook(RECEIPT, 'after', 'pending')), 73);
+    const journal = createMigrationWriteJournal(cwd, writeFileAtomic);
+    journal.attach(json(path.join(cwd, RECEIPT)));
+    const first = `${original}.work/\n`;
+    const output = `${commitDocs ? original : first}.work/.local/\n`;
+    const partial = 'node_';
+    const legacyWrite = (expected, bytes) =>
+      withMigrationWrite(gitignore, () => fs.writeFileSync(gitignore, bytes), {
+        expected: () => createHash('sha256').update(expected).digest('hex'),
+      });
+    journal.run(() => {
+      if (!commitDocs) legacyWrite(first, first);
+      legacyWrite(output, partial);
+    });
+    assert.equal(fs.readFileSync(path.join(journal.recoveryDirectory, 'files', '.gitignore'), 'utf8'), original);
+
+    fs.writeFileSync(gitignore, 'user_');
+    const before = snapshot(cwd);
+    const refused = await cli(MAIN_CLI, MIGRATE, cwd);
+    expectStatus(refused, 1);
+    assert.match(refused.output, /Migration output changed after interruption: \.gitignore/);
+    assert.deepEqual(snapshot(cwd), before);
+
+    fs.writeFileSync(gitignore, partial);
+    expectStatus(await cli(MAIN_CLI, MIGRATE, cwd), 0);
+    assert.equal(fs.readFileSync(gitignore, 'utf8'), output);
+    assert.equal(json(path.join(cwd, RECEIPT)).status, 'complete');
+  }
+});
+
 test('migration recovery matrix matches release repairs and refuses interrupted migrations', { concurrency: 4 }, async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'workspine-migration-recovery-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));

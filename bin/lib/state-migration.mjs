@@ -5,6 +5,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'pat
 import { isDeepStrictEqual } from 'util';
 import { writeFileAtomic } from './atomic-write.mjs';
 import { parseFlagValue } from './cli-utils.mjs';
+import { withGitignoreEntry } from './gitignore.mjs';
 import { readManifest } from './manifest.mjs';
 import { createMigrationWriteJournal, listMigrationRecoveryDirectories, migrationRecoveryDirectory, mkdirSync, renameSync, rmdirSync, syncMigrationDirectory, unlinkSync, writeFileSync } from './migration-writes.mjs';
 import { collectExpectedRuntimeSurfaceGroups } from './runtime-freshness.mjs';
@@ -580,9 +581,23 @@ export function restoreInterruptedMigration(state, recovery) {
   }
   const journal = createMigrationWriteJournal(state.root, writeFileAtomic);
   journal.attach(marker.data);
-  const entries = journal.loadInterrupted((local) =>
-    collectExpectedRuntimeSurfaceGroups({ cwd: state.root, workflows: WORKFLOWS })
-      .flatMap((group) => group.entries).find((entry) => entry.relativePath === local)?.expectedContent);
+  const entries = journal.loadInterrupted((local, original) => {
+    if (local === '.gitignore') {
+      const current = original?.toString('utf8') ?? '';
+      const ignoreState = `${state.name}/`;
+      const ignoreLocal = `${ignoreState}.local/`;
+      const untracked = withGitignoreEntry(current, ignoreState);
+      return [
+        withGitignoreEntry(current, ignoreLocal),
+        untracked,
+        withGitignoreEntry(untracked, ignoreLocal),
+      ];
+    }
+    return collectExpectedRuntimeSurfaceGroups({ cwd: state.root, workflows: WORKFLOWS })
+      .flatMap((group) => group.entries)
+      .filter((entry) => entry.relativePath === local)
+      .map((entry) => entry.expectedContent);
+  });
   const originals = new Map([[receiptPath, null]]);
   for (const [target, entry] of entries) {
     if (target.startsWith(`${state.dir}${sep}`)) originals.set(target, entry.backup ? entry : null);

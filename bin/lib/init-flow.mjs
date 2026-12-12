@@ -25,6 +25,7 @@ import {
 import { parseFlagValue, parseToolsFlag, parseAutoFlag } from './cli-utils.mjs';
 import { buildDefaultConfig, COST_PROFILES, RIGOR_PROFILES, resolveRigor } from './config.mjs';
 import { isSameFile } from './file-ops.mjs';
+import { withGitignoreEntry } from './gitignore.mjs';
 import { applyTemplateRefresh, explicitTemplateOwnership, installProjectTemplates, planTemplateRefresh, validateTemplateOwnership, validateTemplateSources } from './templates.mjs';
 import {
   detectPlatforms,
@@ -1368,8 +1369,8 @@ function ensureGitignoreEntry(cwd, entry, message) {
   const gitignorePath = join(cwd, '.gitignore');
   const hasGitignore = existsSync(gitignorePath);
   const current = hasGitignore ? readFileSync(gitignorePath, 'utf-8') : '';
-  if (!current.split(/\r?\n/).includes(entry)) {
-    const next = current.trimEnd() ? `${current.trimEnd()}\n${entry}\n` : `${entry}\n`;
+  const next = withGitignoreEntry(current, entry);
+  if (next !== current) {
     writeFileSync(gitignorePath, next);
     console.log(message);
   }
