@@ -661,6 +661,7 @@ describe('Health — WARN: modified template (hash mismatch)', () => {
 
   for (const [helper, interpreter] of [
     ['bin/gsdd.ps1', 'pwsh'],
+    ['bin/gsdd.mjs', 'node'],
   ]) {
     test(`health reports W2 when only the shebang uses CRLF in ${helper}`, async () => {
       const init = await runCliAsMain(tmpDir, ['init', '--auto', '--tools', 'agents']);
