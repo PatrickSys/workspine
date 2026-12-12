@@ -207,6 +207,7 @@ describe('Health — pre-init guard', () => {
       assert.ok(output.includes(missingNote));
       assert.match(output, /recovery\.json.*unavailable/i);
       assert.ok(output.includes(`${missingNote}/files/.work/config.json`));
+      assert.ok(output.includes(`Backup files found (unverified): ${missingNote}/files/.work/config.json`), output);
     }
     assert.deepStrictEqual(snapshotTree(tmpDir), before);
   });
@@ -244,6 +245,32 @@ describe('Health — pre-init guard', () => {
     const warning = JSON.parse(result.stdout).warnings.find(({ id }) => id === 'W13');
     for (const { original, backup } of files) {
       assert.ok(warning.message.includes(`${original} in ${directory}/${backup} (does not match)`), warning.message);
+    }
+  });
+
+  test('health rejects absolute and symlinked backup paths even when their bytes match', async () => {
+    const directory = '.workspine-recovery-internal';
+    const backup = 'files/config.json';
+    const absolute = path.join(tmpDir, directory, backup);
+    const contents = 'legacy config';
+    const size = Buffer.byteLength(contents);
+    const sha256 = createHash('sha256').update(contents).digest('hex');
+    writeFile(`${directory}/${backup}`, contents);
+    fs.symlinkSync('config.json', path.join(tmpDir, directory, 'files', 'linked.json'), 'file');
+    const files = [
+      { original: 'absolute', backup: absolute, size, sha256 },
+      { original: 'symlink', backup: 'files/linked.json', size, sha256 },
+      { original: 'regular', backup, size, sha256 },
+    ];
+    writeFile(`${directory}/recovery.json`, JSON.stringify({ firstError: 'err', files }));
+
+    const human = await runCliAsMain(tmpDir, ['health']);
+    const json = await runCliAsMain(tmpDir, ['health', '--json']);
+    const warning = JSON.parse(json.stdout).warnings.find(({ id }) => id === 'W13');
+    for (const report of [human.stdout, warning.message]) {
+      assert.ok(report.includes(`${absolute} (does not match)`), report);
+      assert.ok(report.includes(`symlink in ${directory}/files/linked.json (does not match)`), report);
+      assert.ok(report.includes(`regular in ${directory}/${backup} (kept)`), report);
     }
   });
 
