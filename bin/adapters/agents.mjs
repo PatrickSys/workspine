@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from 'fs';
-import { writeFileSync } from '../lib/migration-writes.mjs';
+import { writeGeneratedText } from '../lib/generated-text.mjs';
 import { join } from 'path';
 
 const SOURCE_FILE = 'bin/adapters/agents.mjs';
@@ -25,14 +25,14 @@ function createRootAgentsAdapter({ cwd, stateDirName = '.work', renderAgentsBoun
       const block = renderAgentsBoundedBlock({ stateDirName });
 
       if (!existsSync(agentsPath)) {
-        writeFileSync(agentsPath, renderAgentsFileContent({ stateDirName }));
+        writeGeneratedText(agentsPath, renderAgentsFileContent({ stateDirName }));
         return true;
       }
 
       const existing = readFileSync(agentsPath, 'utf-8');
       const next = upsertBoundedBlock(existing, block);
       if (next === existing) return false;
-      writeFileSync(agentsPath, next);
+      writeGeneratedText(agentsPath, next);
       return true;
     },
     summary(action) {

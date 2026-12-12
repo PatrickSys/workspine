@@ -1,5 +1,6 @@
 import { existsSync } from 'fs';
-import { mkdirSync, writeFileSync } from '../lib/migration-writes.mjs';
+import { mkdirSync } from '../lib/migration-writes.mjs';
+import { writeGeneratedText } from '../lib/generated-text.mjs';
 import { join } from 'path';
 import { SUBAGENT_IDS } from '../lib/workflows.mjs';
 
@@ -70,12 +71,12 @@ function createCodexAdapter({
       mkdirSync(agentsDir, { recursive: true });
 
       // Checker agent (read-only reviewer, spawned by the portable skill's orchestration loop)
-      writeFileSync(
+      writeGeneratedText(
         join(agentsDir, `${SUBAGENT_IDS.planChecker}.toml`),
         renderCodexPlanChecker(getDelegateContent('plan-checker.md'), checkerModelId)
       );
       // Approach explorer agent (interactive, spawned by the portable skill's approach exploration step)
-      writeFileSync(
+      writeGeneratedText(
         join(agentsDir, `${SUBAGENT_IDS.approachExplorer}.toml`),
         renderCodexApproachExplorer(getDelegateContent('approach-explorer.md'), explorerModelId)
       );
