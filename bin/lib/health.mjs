@@ -199,7 +199,25 @@ export function buildGlobalHealthReport(ctx, healthArgs = []) {
  * state. ctx should provide: { frameworkVersion, workflows }.
  */
 export function buildHealthReport(ctx, healthArgs = []) {
-    const { planningDir, workspaceRoot, invalid, error, stateDirName = '.work', state } = resolveWorkspaceContext(healthArgs, { cwd: ctx.cwd });
+  const workspace = resolveWorkspaceContext(healthArgs, { cwd: ctx.cwd });
+  try {
+    return inspectWorkspaceHealth(ctx, workspace);
+  } catch (error) {
+    if (!['EACCES', 'EPERM'].includes(error?.code) || !error.path) throw error;
+    const target = relative(workspace.workspaceRoot, error.path).split(sep).join('/');
+    return {
+      status: 'broken',
+      errors: [{
+        id: 'E11', severity: 'ERROR', message: `Cannot read ${target} (${error.code}).`,
+        fix: 'Restore read access to the file and its parent directories, then rerun health.',
+      }],
+      warnings: [],
+      info: [],
+    };
+  }
+}
+
+function inspectWorkspaceHealth(ctx, { planningDir, workspaceRoot, invalid, error, stateDirName = '.work', state }) {
     if (invalid) {
       return {
         status: 'broken',
@@ -223,7 +241,7 @@ export function buildHealthReport(ctx, healthArgs = []) {
     }
     const cwd = workspaceRoot;
     const frameworkSourceMode = isFrameworkSourceRepo(cwd);
-    const healthCheckIds = ['E1', 'E2', 'E3', 'E4', 'E5', 'E6', 'E7', 'E8', 'E9', 'W1', 'W2', 'W3', 'W4', 'W5', 'W6', ...TRUTH_CHECK_IDS, 'W13', 'W14', 'I1', 'I2', 'I3'];
+    const healthCheckIds = ['E1', 'E2', 'E3', 'E4', 'E5', 'E6', 'E7', 'E8', 'E9', 'E11', 'W1', 'W2', 'W3', 'W4', 'W5', 'W6', ...TRUTH_CHECK_IDS, 'W13', 'W14', 'I1', 'I2', 'I3'];
 
     // Pre-init guard
     if (!existsSync(join(planningDir, 'config.json'))) {
