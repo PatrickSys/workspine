@@ -150,9 +150,13 @@ describe('historical repository update bridge', () => {
     requireSuccess(setup, 'setup accepts completed migration with CRLF launcher');
     assert.match(setup.stdout, /state already exists/);
     assert.ok(!JSON.parse(health.stdout).warnings.some(({ id }) => id === 'W13'), health.stdout);
+    const launcherEdited = ({ id, message }) => id === 'W2' && message.includes('bin/gsdd.mjs');
+    assert.ok(!JSON.parse(health.stdout).warnings.some(launcherEdited), health.stdout);
     assert.strictEqual(fs.readFileSync(helperPath, 'utf8'), checkedOut);
 
     fs.appendFileSync(helperPath, '// local edit\r\n');
+    const editedHealth = run(process.execPath, [CURRENT_CLI, 'health', '--json'], { cwd: fixture });
+    assert.ok(JSON.parse(editedHealth.stdout).warnings.some(launcherEdited), editedHealth.stdout);
     const modified = run(process.execPath, [CURRENT_CLI, 'setup', '--migrate', '--yes'], { cwd: fixture });
     assert.strictEqual(modified.status, 1, modified.stdout + modified.stderr);
     assert.match(modified.stderr, /did not finish/);

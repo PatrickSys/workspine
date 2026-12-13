@@ -636,6 +636,27 @@ export function writeManifest(planningDir, manifest) {
   writeFileAtomic(manifestPath, JSON.stringify(manifest, null, 2));
 }
 
+function matchesCheckoutHash(file, bytes, expectedHash) {
+  if (createHash('sha256').update(bytes).digest('hex') === expectedHash) return true;
+
+  // In the POSIX wrapper, a CR can become part of the interpreter name or a shell argument.
+  if (file === 'bin/gsdd') return false;
+
+  // Git can check out either line ending. Latin-1 keeps all other bytes intact,
+  // and a stray CR before a line ending must still count as an edit.
+  const text = bytes.toString('latin1');
+  // A CRLF shebang in a mixed-ending launcher changes the POSIX interpreter name
+  // even though normalization would make it look like a full Git checkout.
+  const isScriptLauncher = file === 'bin/gsdd.ps1' || file === 'bin/gsdd.mjs';
+  if (isScriptLauncher && /^#![^\n]*\r\n/.test(text) && /(?<!\r)\n/.test(text)) return false;
+
+  for (const ending of ['\n', '\r\n']) {
+    const normalized = text.replace(/(?<!\r)\r?\n/g, ending);
+    if (normalized !== text && createHash('sha256').update(normalized, 'latin1').digest('hex') === expectedHash) return true;
+  }
+  return false;
+}
+
 /**
  * Compare installed files vs manifest hashes.
  * Returns { modified: string[], unchanged: string[], missing: string[] }
@@ -654,8 +675,7 @@ export function detectModifications(installedDir, manifestHashes) {
       missing.push(file);
       continue;
     }
-    const currentHash = fileHash(fullPath);
-    if (currentHash === expectedHash) {
+    if (matchesCheckoutHash(file, readFileSync(fullPath), expectedHash)) {
       unchanged.push(file);
     } else {
       modified.push(file);

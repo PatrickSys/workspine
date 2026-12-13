@@ -123,6 +123,26 @@ function createTempRepo() {
   return dir;
 }
 
+test('health reports one permission error when the working directory has mode 0000', {
+  skip: process.platform !== 'linux' || process.getuid?.() === 0,
+}, () => {
+  const dir = createTempProject();
+  try {
+    // Drop access after chdir so the CLI itself encounters the permission error.
+    const lock = "import { chmodSync } from 'node:fs'; chmodSync('.', 0o000);";
+    const result = spawnSync(process.execPath, [
+      `--import=data:text/javascript,${encodeURIComponent(lock)}`, CLI_PATH, 'health',
+    ], { cwd: dir, encoding: 'utf8' });
+    assert.strictEqual(fs.statSync(dir).mode & 0o777, 0);
+    assert.strictEqual(result.status, 1, result.stderr);
+    assert.strictEqual(result.stdout, '');
+    assert.match(result.stderr, /^ERROR: .*permission denied.*working directory.*EACCES.*\n$/i);
+  } finally {
+    fs.chmodSync(dir, 0o700);
+    cleanup(dir);
+  }
+});
+
 test.describe('CLI safety: help and version are zero-write information paths', () => {
   let tmpDir;
   test.beforeEach(() => { tmpDir = createTempRepo(); });

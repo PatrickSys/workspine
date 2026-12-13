@@ -23,7 +23,14 @@ const IS_MAIN = process.argv[1] ? realpathSync(process.argv[1]) === realpathSync
 
 const [,, command, ...args] = process.argv;
 
-const INIT_CONTEXT = createCliContext(process.cwd());
+let INIT_CONTEXT;
+try {
+  INIT_CONTEXT = createCliContext(process.cwd());
+} catch (error) {
+  if (!IS_MAIN || !['EACCES', 'EPERM'].includes(error?.code)) throw error;
+  console.error(`ERROR: Permission denied while checking workspace state in the current working directory (${error.code}).`);
+  process.exit(1);
+}
 const cmdInit = createCmdInit(INIT_CONTEXT);
 const cmdInstall = createCmdInstall(INIT_CONTEXT);
 const cmdGlobalUpdate = createCmdGlobalUpdate(INIT_CONTEXT);

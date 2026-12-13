@@ -198,6 +198,31 @@ test('migration recovery matrix matches release repairs and refuses interrupted 
   assert.ok(Object.keys(backups(historicalBackup)).length > 0);
   assert.equal(snapshot(path.join(historicalInterrupted, MANIFEST)), null);
 
+  const migratedAt = '2026-12-12T01:00:00Z';
+  const earlier = '2026-12-12T00:00:00Z';
+  function linkHistoricalManifest(cwd, { sibling, generatedAt, indirect }) {
+    const receipt = path.join(cwd, RECEIPT);
+    writeJson(receipt, { ...json(receipt), migrated_at: migratedAt });
+    const workDir = path.join(cwd, '.work');
+    let target = path.join(workDir, 'other-manifest.json');
+    if (sibling) {
+      const other = path.join(path.dirname(cwd), sibling);
+      fs.cpSync(historical, other, { recursive: true });
+      const otherReceipt = path.join(other, RECEIPT);
+      writeJson(otherReceipt, { ...json(otherReceipt), migrated_at: generatedAt });
+      target = path.join(other, MANIFEST);
+    }
+    writeJson(target, { ...json(path.join(historical, MANIFEST)), generatedAt });
+    assert.equal(hash(path.join(cwd, LAUNCHER)), json(target).runtimeHelpers['bin/gsdd.mjs']);
+    let destination = path.relative(workDir, target);
+    if (indirect) {
+      fs.symlinkSync(destination, path.join(workDir, 'redirect.json'), 'file');
+      destination = 'redirect.json';
+    }
+    fs.symlinkSync(destination, path.join(cwd, MANIFEST), 'file');
+    return target;
+  }
+
   const clockRollback = path.join(root, 'clock-rollback');
   fs.cpSync(historical, clockRollback, { recursive: true });
   const clockReceipt = path.join(clockRollback, RECEIPT);
@@ -263,8 +288,31 @@ test('migration recovery matrix matches release repairs and refuses interrupted 
   // launcher agrees with its manifest, including when it had to be recreated.
   const normal = ['keep', 'refresh', 'refresh'];
   const refuse = ['refuse', 'refuse', 'refuse'];
+  const refuseSetup = ['refuse', 'refresh', 'refresh'];
   const rows = [
     { name: 'statusless receipt and original launcher', seed: historical, tag: normal },
+    { name: 'statusless receipt and symlinked generation manifest', seed: historical, manifest: 'symlink', tag: normal },
+    {
+      name: 'interrupted migration linked to an older sibling workspace manifest',
+      seed: historicalInterrupted, link: { sibling: 'older', generatedAt: earlier }, tag: refuseSetup, main: refuse,
+    },
+    {
+      name: 'interrupted migration linked through a local symlink to a fresh sibling manifest',
+      seed: historicalInterrupted, link: { sibling: 'newer', generatedAt: '2026-12-12T02:00:00Z', indirect: true },
+      tag: normal, main: refuse,
+    },
+    {
+      name: 'interrupted migration linked to an older manifest inside .work',
+      seed: historicalInterrupted, link: { generatedAt: earlier }, tag: refuseSetup, main: refuse,
+    },
+    {
+      name: 'interrupted migration linked to a manifest inside .work dated exactly at migration',
+      seed: historicalInterrupted, link: { generatedAt: migratedAt }, tag: normal,
+    },
+    {
+      name: 'interrupted migration linked to a manifest inside .work with a non-string date',
+      seed: historicalInterrupted, link: { generatedAt: [migratedAt] }, tag: refuseSetup, main: refuse,
+    },
     {
       name: 'statusless receipt and original launcher after the clock moves back',
       seed: clockRollback,
@@ -331,7 +379,7 @@ test('migration recovery matrix matches release repairs and refuses interrupted 
         for (const [command, args] of (row.commands ?? COMMANDS).entries()) {
           await rowTest.test(`${cliName} ${args.join(' ')}`, async () => {
             const name = `case-${index}-${cliName}-${command}`;
-            const cwd = path.join(root, name);
+            const cwd = row.link?.sibling ? path.join(root, name, 'current') : path.join(root, name);
             if (row.interruptBase) await interruptLegacy(name, baseCli, 'before');
             else fs.cpSync(row.seed, cwd, { recursive: true });
             const launcher = path.join(cwd, LAUNCHER);
@@ -347,6 +395,11 @@ test('migration recovery matrix matches release repairs and refuses interrupted 
               writeJson(manifest, value);
             }
             if (row.manifest === 'predates') writeJson(manifest, { ...json(manifest), generatedAt: '2000-01-01T00:00:00.000Z' });
+            if (row.manifest === 'symlink') {
+              fs.renameSync(manifest, path.join(cwd, '.work', 'manifest-target.json'));
+              fs.symlinkSync('manifest-target.json', manifest, 'file');
+            }
+            const linkTarget = row.link && linkHistoricalManifest(cwd, row.link);
             const standalone = row.marker === 'standalone' && fs.readFileSync(path.join(marker, 'record.json'));
             if (row.marker) fs.rmSync(marker, { recursive: true, force: true });
             if (standalone) fs.writeFileSync(marker, standalone);
@@ -365,9 +418,11 @@ test('migration recovery matrix matches release repairs and refuses interrupted 
             const beforeBackups = backups(cwd);
             const beforeMarker = snapshot(marker);
             const beforeReceipt = fs.existsSync(receipt) && json(receipt);
+            const beforeTarget = linkTarget && snapshot(linkTarget);
             const deny = row.deny && command !== 0;
             const hook = deny ? renameHook(RECEIPT, 'deny', 'complete') : row.unreadable ? denyMarkerRead() : row.hook;
             const result = await cli(entry, args, cwd, hook);
+            if (linkTarget) assert.deepEqual(snapshot(linkTarget), beforeTarget);
             const outcome = expected[command];
             if (outcome === 'migrate' || outcome === 'migrate-from-health') {
               if (outcome === 'migrate-from-health') {
@@ -425,6 +480,9 @@ test('migration recovery matrix matches release repairs and refuses interrupted 
             }
 
             assert.deepEqual(fs.readFileSync(path.join(cwd, '.work', 'consumer.bin')), CANARY);
+            if (row.manifest === 'symlink') {
+              assert.equal(hash(path.join(cwd, '.work', 'manifest-target.json')), hash(path.join(row.seed, MANIFEST)));
+            }
             assert.deepEqual(backups(cwd), beforeBackups);
             if (cliName === 'main' && row.removeMarker) {
               assert.equal(snapshot(marker), null);

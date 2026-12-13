@@ -207,6 +207,7 @@ describe('Health — pre-init guard', () => {
       assert.ok(output.includes(missingNote));
       assert.match(output, /recovery\.json.*unavailable/i);
       assert.ok(output.includes(`${missingNote}/files/.work/config.json`));
+      assert.ok(output.includes(`Backup files found (unverified): ${missingNote}/files/.work/config.json`), output);
     }
     assert.deepStrictEqual(snapshotTree(tmpDir), before);
   });
@@ -244,6 +245,32 @@ describe('Health — pre-init guard', () => {
     const warning = JSON.parse(result.stdout).warnings.find(({ id }) => id === 'W13');
     for (const { original, backup } of files) {
       assert.ok(warning.message.includes(`${original} in ${directory}/${backup} (does not match)`), warning.message);
+    }
+  });
+
+  test('health rejects absolute and symlinked backup paths even when their bytes match', async () => {
+    const directory = '.workspine-recovery-internal';
+    const backup = 'files/config.json';
+    const absolute = path.join(tmpDir, directory, backup);
+    const contents = 'legacy config';
+    const size = Buffer.byteLength(contents);
+    const sha256 = createHash('sha256').update(contents).digest('hex');
+    writeFile(`${directory}/${backup}`, contents);
+    fs.symlinkSync('config.json', path.join(tmpDir, directory, 'files', 'linked.json'), 'file');
+    const files = [
+      { original: 'absolute', backup: absolute, size, sha256 },
+      { original: 'symlink', backup: 'files/linked.json', size, sha256 },
+      { original: 'regular', backup, size, sha256 },
+    ];
+    writeFile(`${directory}/recovery.json`, JSON.stringify({ firstError: 'err', files }));
+
+    const human = await runCliAsMain(tmpDir, ['health']);
+    const json = await runCliAsMain(tmpDir, ['health', '--json']);
+    const warning = JSON.parse(json.stdout).warnings.find(({ id }) => id === 'W13');
+    for (const report of [human.stdout, warning.message]) {
+      assert.ok(report.includes(`${absolute} (does not match)`), report);
+      assert.ok(report.includes(`symlink in ${directory}/files/linked.json (does not match)`), report);
+      assert.ok(report.includes(`regular in ${directory}/${backup} (kept)`), report);
     }
   });
 
@@ -608,6 +635,87 @@ describe('Health — WARN: missing manifest', () => {
 });
 
 describe('Health — WARN: modified template (hash mismatch)', () => {
+  test('health reports W2 for CRLF in the POSIX wrapper shebang or the whole script', async () => {
+    const init = await runCliAsMain(tmpDir, ['init', '--auto', '--tools', 'agents']);
+    assert.strictEqual(init.exitCode, 0, init.output);
+    const wrapper = path.join(tmpDir, '.work', 'bin', 'gsdd');
+    const manifestPath = path.join(tmpDir, '.work', 'generation-manifest.json');
+    const manifest = fs.readFileSync(manifestPath);
+    const lf = fs.readFileSync(wrapper, 'utf8');
+    assert.ok(lf.startsWith('#!') && !lf.includes('\r'));
+
+    for (const [contents, modified] of [
+      [lf, false],
+      [lf.replace('\n', '\r\n'), true],
+      [lf.replaceAll('\n', '\r\n'), true],
+    ]) {
+      if (modified) fs.writeFileSync(wrapper, contents);
+      fs.accessSync(wrapper, fs.constants.X_OK);
+      const { stdout } = await runCliAsMain(tmpDir, ['health', '--json']);
+      const warnings = JSON.parse(stdout).warnings;
+      assert.strictEqual(warnings.some(({ id, message }) => id === 'W2' && message.includes('(bin/gsdd)')), modified, stdout);
+      assert.strictEqual(fs.readFileSync(wrapper, 'utf8'), contents);
+      assert.deepStrictEqual(fs.readFileSync(manifestPath), manifest);
+    }
+  });
+
+  for (const [helper, interpreter] of [
+    ['bin/gsdd.ps1', 'pwsh'],
+    ['bin/gsdd.mjs', 'node'],
+  ]) {
+    test(`health reports W2 when only the shebang uses CRLF in ${helper}`, async () => {
+      const init = await runCliAsMain(tmpDir, ['init', '--auto', '--tools', 'agents']);
+      assert.strictEqual(init.exitCode, 0, init.output);
+      const launcher = path.join(tmpDir, '.work', helper);
+      const manifestPath = path.join(tmpDir, '.work', 'generation-manifest.json');
+      const manifest = fs.readFileSync(manifestPath);
+      const lf = fs.readFileSync(launcher, 'utf8');
+      assert.ok(lf.startsWith(`#!/usr/bin/env ${interpreter}\n`) && !lf.includes('\r'));
+
+      for (const [contents, modified] of [
+        [lf, false],
+        [lf.replace('\n', '\r\n'), true],
+        [lf.replaceAll('\n', '\r\n'), false],
+      ]) {
+        fs.writeFileSync(launcher, contents);
+        const health = await runCliAsMain(tmpDir, ['health', '--json']);
+        assert.strictEqual(health.exitCode, 0, health.output);
+        const warnings = JSON.parse(health.stdout).warnings;
+        assert.strictEqual(warnings.some(({ id, message }) => id === 'W2' && message.includes(helper)), modified, health.stdout);
+        if (process.platform !== 'win32') {
+          assert.strictEqual(fs.statSync(launcher).mode & 0o777, 0o755);
+        }
+        assert.strictEqual(fs.readFileSync(launcher, 'utf8'), contents);
+        assert.deepStrictEqual(fs.readFileSync(manifestPath), manifest);
+      }
+    });
+  }
+
+  test('health ignores an LF checkout of a CRLF launcher but reports a single changed byte', async () => {
+    await initWorkspace();
+    const helper = 'bin/gsdd.mjs';
+    const launcher = path.join(tmpDir, '.work', helper);
+    const manifestPath = path.join(tmpDir, '.work', 'generation-manifest.json');
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    const lf = fs.readFileSync(launcher, 'latin1').replace(/\r\n/g, '\n');
+    const crlf = lf.replace(/\n/g, '\r\n');
+    manifest.runtimeHelpers[helper] = createHash('sha256').update(crlf, 'latin1').digest('hex');
+    fs.writeFileSync(manifestPath, JSON.stringify(manifest));
+
+    for (const [contents, modified] of [
+      [lf, false],
+      [lf.replace(' ', '\r '), true],
+      [lf.replace(' ', '\xff'), true],
+      [crlf.replaceAll('\r\n', '\r\r\n'), true],
+    ]) {
+      fs.writeFileSync(launcher, contents, 'latin1');
+      const { stdout } = await runCliAsMain(tmpDir, ['health', '--json']);
+      const warnings = JSON.parse(stdout).warnings;
+      assert.strictEqual(warnings.some(({ id, message }) => id === 'W2' && message.includes(helper)), modified, stdout);
+      assert.strictEqual(fs.readFileSync(launcher, 'latin1'), contents);
+    }
+  });
+
   test('delegate file modified → W2', async () => {
     await initWorkspace();
     const delegatesDir = path.join(tmpDir, '.work', 'templates', 'delegates');
