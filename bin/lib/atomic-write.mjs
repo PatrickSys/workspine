@@ -40,12 +40,12 @@ export function createAtomicFileWriter({
     unlinkSync: unlinkFile,
   } = operations;
 
-  return function writeFileAtomic(filePath, content, { mode, tempPath = createTempPath(filePath) } = {}) {
+  return function writeFileAtomic(filePath, content, { mode, createMode, tempPath = createTempPath(filePath) } = {}) {
     let fd = null;
     let ownsTempPath = false;
 
     try {
-      fd = migrationMutation('openSync', tempPath, () => openFile(tempPath, 'wx', mode));
+      fd = migrationMutation('openSync', tempPath, () => openFile(tempPath, 'wx', mode ?? createMode));
       ownsTempPath = true;
       migrationMutation('writeFileSync', tempPath, () => writeFile(fd, content));
       // A replacement must keep the original permissions even under a stricter umask.

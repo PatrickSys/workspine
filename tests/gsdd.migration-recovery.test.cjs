@@ -294,6 +294,29 @@ test('a journaled copy honors no-overwrite options', async (t) => {
   assert.equal(fs.readFileSync(target, 'utf8'), 'new');
 });
 
+test('a journaled write honors private creation modes and umask', { skip: process.platform === 'win32' }, async (t) => {
+  const { cwd, openJournal, writeFileSync } = await migrationJournalFixture(t);
+  fs.chmodSync(cwd, 0o755);
+  const goal = path.join(cwd, 'goal.md');
+  const gitignore = path.join(cwd, '.gitignore');
+  const journal = openJournal();
+  const previousUmask = process.umask(0o022);
+  try {
+    journal.run(() => writeFileSync(goal, 'private draft', { mode: 0o600 }));
+    assert.equal(fs.statSync(goal).mode & 0o777, 0o600);
+    journal.run(() => writeFileSync(goal, 'revised draft', { mode: 0o644 }));
+    assert.equal(fs.statSync(goal).mode & 0o777, 0o600);
+
+    process.umask(0o077);
+    journal.run(() => writeFileSync(gitignore, 'local/\n', { mode: 0o666 }));
+    assert.equal(fs.statSync(gitignore).mode & 0o777, 0o600);
+    journal.finish();
+    assert.equal(fs.readFileSync(goal, 'utf8'), 'revised draft');
+  } finally {
+    process.umask(previousUmask);
+  }
+});
+
 test('retry restores a torn legacy gitignore write only for a verified prefix', async (t) => {
   const { writeFileAtomic } = await import('../bin/lib/atomic-write.mjs');
   const { createMigrationWriteJournal, withMigrationWrite } = await import('../bin/lib/migration-writes.mjs');

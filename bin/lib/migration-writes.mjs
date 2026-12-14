@@ -120,7 +120,7 @@ export function writeFileSync(path, bytes, ...args) {
     const encoding = typeof options === 'string' ? options : options?.encoding;
     const output = typeof bytes === 'string' ? Buffer.from(bytes, encoding) : bytes;
     if (isExclusiveCreate(options?.flag)) return journal.createExclusive(path, output, options);
-    return journal.replace(path, output, { append: isAppend(options?.flag) });
+    return journal.replace(path, output, { append: isAppend(options?.flag), createMode: options?.mode });
   }
   return mutate('writeFileSync', path, bytes, ...args);
 }
@@ -270,14 +270,14 @@ export function createMigrationWriteJournal(root, replaceFile) {
         }
       }, false, () => hash(output), { trackBeforeWrite: false });
     },
-    replace(path, bytes, { mode, append } = {}) {
+    replace(path, bytes, { mode, append, createMode } = {}) {
       let output = bytes;
       return journal.write(path, (stat) => {
         // Rename only requires directory access. Keep the old writer's refusal
         // to overwrite a read-only destination.
         if (stat) fs.accessSync(path, fs.constants.W_OK);
         return activeJournal.exit(() => replaceFile(path, output, {
-          tempPath: tempPath(path), mode: mode ?? stat?.mode,
+          tempPath: tempPath(path), mode: mode ?? stat?.mode, createMode,
         }));
       }, true, (stat) => {
         if (append && stat) {
