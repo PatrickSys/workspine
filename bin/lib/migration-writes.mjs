@@ -120,7 +120,16 @@ export function writeFileSync(path, bytes, ...args) {
     const encoding = typeof options === 'string' ? options : options?.encoding;
     const output = typeof bytes === 'string' ? Buffer.from(bytes, encoding) : bytes;
     if (isExclusiveCreate(options?.flag)) return journal.createExclusive(path, output, options);
-    return journal.replace(path, output, { append: isAppend(options?.flag), createMode: options?.mode });
+    const flag = options?.flag;
+    const append = isAppend(flag);
+    const overwritePrefix = typeof flag === 'number'
+      ? !append && !(flag & fs.constants.O_TRUNC)
+      : /^(?:rs?|sr)\+$/.test(flag ?? '');
+    const requiresExisting = overwritePrefix
+      && (typeof flag === 'string' || !(flag & fs.constants.O_CREAT));
+    return journal.replace(path, output, {
+      append, overwritePrefix, requiresExisting, createMode: options?.mode,
+    });
   }
   return mutate('writeFileSync', path, bytes, ...args);
 }
@@ -129,6 +138,7 @@ export function cpSync(source, destination, ...args) {
   const journal = activeJournal.getStore();
   if (journal) {
     const [options] = args;
+    if (options?.filter && !options.filter(source, destination)) return;
     const { mode } = fs.statSync(source);
     if (options?.force === false && fs.lstatSync(destination, { throwIfNoEntry: false })) {
       if (options.errorOnExist) {
@@ -270,7 +280,7 @@ export function createMigrationWriteJournal(root, replaceFile) {
         }
       }, false, () => hash(output), { trackBeforeWrite: false });
     },
-    replace(path, bytes, { mode, append, createMode } = {}) {
+    replace(path, bytes, { mode, append, overwritePrefix, requiresExisting, createMode } = {}) {
       let output = bytes;
       return journal.write(path, (stat) => {
         // Rename only requires directory access. Keep the old writer's refusal
@@ -280,9 +290,13 @@ export function createMigrationWriteJournal(root, replaceFile) {
           tempPath: tempPath(path), mode: mode ?? stat?.mode, createMode,
         }));
       }, true, (stat) => {
-        if (append && stat) {
-          const suffix = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-          output = Buffer.concat([fs.readFileSync(path), suffix]);
+        if (!stat && requiresExisting) fs.accessSync(path, fs.constants.F_OK);
+        if (stat && (append || overwritePrefix)) {
+          const original = fs.readFileSync(path);
+          const incoming = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+          output = append
+            ? Buffer.concat([original, incoming])
+            : Buffer.concat([incoming, original.subarray(incoming.length)]);
         }
         return hash(output);
       });

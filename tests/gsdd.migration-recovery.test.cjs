@@ -273,6 +273,40 @@ test('a journaled append keeps existing gitignore rules after finishing', async 
   }
 });
 
+test('a journaled non-truncating write keeps the untouched suffix', async (t) => {
+  const { cwd, openJournal, writeFileSync } = await migrationJournalFixture(t);
+  const target = path.join(cwd, 'goal.md');
+  const missing = path.join(cwd, 'missing.md');
+  fs.writeFileSync(target, 'original');
+  const journal = openJournal();
+  journal.run(() => {
+    assert.throws(() => writeFileSync(missing, 'new', { flag: 'r+' }), { code: 'ENOENT' });
+    writeFileSync(target, 'new', { flag: 'r+' });
+  });
+  journal.finish();
+  assert.equal(fs.readFileSync(target, 'utf8'), 'newginal');
+  assert.equal(fs.existsSync(missing), false);
+});
+
+test('a journaled copy preserves a destination excluded by the filter', async (t) => {
+  const { cpSync } = await import('../bin/lib/migration-writes.mjs');
+  const { cwd, openJournal } = await migrationJournalFixture(t);
+  const source = path.join(cwd, 'template.md');
+  const target = path.join(cwd, 'goal.md');
+  fs.writeFileSync(source, 'new');
+  fs.writeFileSync(target, 'original');
+  const journal = openJournal();
+  journal.run(() => cpSync(source, target, {
+    filter(from, to) {
+      assert.equal(from, source);
+      assert.equal(to, target);
+      return false;
+    },
+  }));
+  journal.finish();
+  assert.equal(fs.readFileSync(target, 'utf8'), 'original');
+});
+
 test('a journaled copy honors no-overwrite options', async (t) => {
   const { cpSync } = await import('../bin/lib/migration-writes.mjs');
   const { cwd, openJournal } = await migrationJournalFixture(t);
