@@ -107,6 +107,12 @@ function isExclusiveCreate(flag) {
     : typeof flag === 'string' && /^(?:[aw]x|x[aw])\+?$/.test(flag);
 }
 
+function isAppend(flag) {
+  return typeof flag === 'number'
+    ? (flag & fs.constants.O_APPEND) !== 0
+    : typeof flag === 'string' && /^(?:as?|sa)\+?$/.test(flag);
+}
+
 export function writeFileSync(path, bytes, ...args) {
   const journal = activeJournal.getStore();
   if (journal) {
@@ -114,14 +120,14 @@ export function writeFileSync(path, bytes, ...args) {
     const encoding = typeof options === 'string' ? options : options?.encoding;
     const output = typeof bytes === 'string' ? Buffer.from(bytes, encoding) : bytes;
     if (isExclusiveCreate(options?.flag)) return journal.createExclusive(path, output, options);
-    return journal.replace(path, output);
+    return journal.replace(path, output, { append: isAppend(options?.flag) });
   }
   return mutate('writeFileSync', path, bytes, ...args);
 }
 
 export function cpSync(source, destination, ...args) {
   const journal = activeJournal.getStore();
-  if (journal) return journal.replace(destination, fs.readFileSync(source), fs.statSync(source).mode);
+  if (journal) return journal.replace(destination, fs.readFileSync(source), { mode: fs.statSync(source).mode });
   return migrationMutation('cpSync', destination, () => fs.cpSync(source, destination, ...args));
 }
 
@@ -252,15 +258,22 @@ export function createMigrationWriteJournal(root, replaceFile) {
         }
       }, false, () => hash(output), { trackBeforeWrite: false });
     },
-    replace(path, bytes, mode) {
+    replace(path, bytes, { mode, append } = {}) {
+      let output = bytes;
       return journal.write(path, (stat) => {
         // Rename only requires directory access. Keep the old writer's refusal
         // to overwrite a read-only destination.
         if (stat) fs.accessSync(path, fs.constants.W_OK);
-        return activeJournal.exit(() => replaceFile(path, bytes, {
+        return activeJournal.exit(() => replaceFile(path, output, {
           tempPath: tempPath(path), mode: mode ?? stat?.mode,
         }));
-      }, true, () => hash(bytes));
+      }, true, (stat) => {
+        if (append && stat) {
+          const suffix = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+          output = Buffer.concat([fs.readFileSync(path), suffix]);
+        }
+        return hash(output);
+      });
     },
     write(path, operation, atomic, expected, { trackBeforeWrite = !atomic } = {}) {
       path = resolve(path);
@@ -268,7 +281,7 @@ export function createMigrationWriteJournal(root, replaceFile) {
       const previous = entries.get(path);
       const stat = inspect(path, false);
       const entry = previous ?? (stat ? saveOriginal(path, stat.mode) : {});
-      if (expected) record(path, entry, expected(), atomic);
+      if (expected) record(path, entry, expected(stat), atomic);
       // In-place writes may have changed bytes even if they throw. An atomic
       // replacement or unlink only changes the destination on success.
       const markChanged = () => entries.set(path, entry);

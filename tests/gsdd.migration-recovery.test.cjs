@@ -257,6 +257,22 @@ test('a journaled write records the requested encoding', async (t) => {
   assert.equal(fs.existsSync(base64), false);
 });
 
+test('a journaled append keeps existing gitignore rules after finishing', async (t) => {
+  const { cwd, openJournal, writeFileSync } = await migrationJournalFixture(t);
+  const target = path.join(cwd, '.gitignore');
+  const original = 'node_modules/\n';
+  const addition = '.work/.local/\n';
+  const flags = ['a', 'sa+', fs.constants.O_APPEND | fs.constants.O_WRONLY];
+  for (const flag of flags) {
+    fs.writeFileSync(target, original);
+    const journal = openJournal();
+    journal.run(() => writeFileSync(target, addition, { flag }));
+    openJournal().loadInterrupted();
+    journal.finish();
+    assert.equal(fs.readFileSync(target, 'utf8'), original + addition);
+  }
+});
+
 test('retry restores a torn legacy gitignore write only for a verified prefix', async (t) => {
   const { writeFileAtomic } = await import('../bin/lib/atomic-write.mjs');
   const { createMigrationWriteJournal, withMigrationWrite } = await import('../bin/lib/migration-writes.mjs');
