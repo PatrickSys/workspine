@@ -9,7 +9,6 @@ const PHASE_DETAIL_STATUS_RE = /^\s*\*\*Status\*\*:\s*\[([ x-])\]/i;
 const ACTIVE_MILESTONE_HEADING_RE = /^#{2,3}\s+(v[^\s]+)\s+(.+)$/im;
 const MILESTONE_LEDGER_HEADING_RE = /^##\s+(?:(✅)\s+)?(v[^\s]+)\s*(?:—|-)?\s*(.*)$/i;
 const DETAILS_TAG_RE = /^<\/?details(?:\s|>)/i;
-const LIST_ITEM_PREFIX_RE = /^ {0,3}(?:[-+*]|\d{1,9}[.)]) {1,4}(?=\S)/;
 
 export function evaluateLifecycleState({ planningDir, provenance = null } = {}) {
   if (!planningDir) {
@@ -224,44 +223,46 @@ function readListBlock(text, indent, listIndents) {
   return { block, blockIndent: column - listIndent, listIndent };
 }
 
-// Yield a placeholder for fenced lines so callers can retain source line numbers.
-export function* markdownLinesOutsideFences(content) {
+function* scanMarkdownLines(content) {
+  const listIndents = [];
   let fence = null;
   for (const [index, line] of normalizeContent(content).split('\n').entries()) {
-    const source = index === 0 ? line.replace(/^\uFEFF/, '') : line;
-    // A nonblank line outside the list item's indentation ends its fence.
-    if (fence?.indent && !source.startsWith(' '.repeat(fence.indent)) && source.trim()) fence = null;
-    const indent = fence ? fence.indent : (source.match(LIST_ITEM_PREFIX_RE)?.[0].length || 0);
-    const marker = source.slice(indent).match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
-    if (fence) {
-      if (marker && marker[1][0] === fence.marker[0] && marker[1].length >= fence.marker.length && !marker[2].trim()) {
-        fence = null;
-      }
-      yield null;
-    } else if (marker && (marker[1][0] !== '`' || !marker[2].includes('`'))) {
-      fence = { marker: marker[1], indent };
-      yield null;
-    } else {
-      yield line;
-    }
-  }
-}
-
-export function* scanRoadmapLines(roadmap) {
-  const listIndents = [];
-  const archiveIndents = [];
-  let index = -1;
-  for (const line of markdownLinesOutsideFences(roadmap)) {
-    index += 1;
-    if (line === null) continue;
     const source = index === 0 ? line.replace(/^\uFEFF/, '') : line;
     const leading = source.match(/^[ \t]*/)[0];
     const indent = markdownColumn(leading);
     const text = source.slice(leading.length);
-    if (text) {
+    // Rescan a dedented line in the outer list context after its fence ends.
+    if (fence && text && indent < fence.indent) fence = null;
+    const { block, blockIndent, listIndent } = fence
+      ? { block: text, blockIndent: indent - fence.indent, listIndent: fence.indent }
+      : readListBlock(text, indent, listIndents);
+    const marker = blockIndent <= 3 ? block.match(/^(`{3,}|~{3,})(.*)$/) : null;
+    const wasFenced = fence !== null;
+    if (fence) {
+      if (marker && marker[1][0] === fence.marker[0] && marker[1].length >= fence.marker.length && !marker[2].trim()) {
+        fence = null;
+      }
+    } else if (marker && (marker[1][0] !== '`' || !marker[2].includes('`'))) {
+      fence = { marker: marker[1], indent: listIndent };
+    }
+    yield { line, index, indent, block, blockIndent, listIndent, fenced: wasFenced || fence !== null };
+  }
+}
+
+// Yield a placeholder for fenced lines so callers can retain source line numbers.
+export function* markdownLinesOutsideFences(content) {
+  for (const { line, fenced } of scanMarkdownLines(content)) {
+    yield fenced ? null : line;
+  }
+}
+
+export function* scanRoadmapLines(roadmap) {
+  const archiveIndents = [];
+  for (const { line, index, indent, block, blockIndent, listIndent, fenced } of scanMarkdownLines(roadmap)) {
+    if (block) {
       while (indent < (archiveIndents.at(-1) || 0)) archiveIndents.pop();
     }
-    const { block, blockIndent, listIndent } = readListBlock(text, indent, listIndents);
+    if (fenced) continue;
     const tags = blockIndent <= 3 && DETAILS_TAG_RE.test(block) ? [...block.matchAll(/<\/?details\b[^>]*>/gi)] : [];
     const archived = archiveIndents.length > 0 || tags.length > 0;
     for (const [tag] of tags) {
