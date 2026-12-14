@@ -199,11 +199,12 @@ function normalizePhaseStatus(marker) {
 // Yield a placeholder for fenced lines so callers can retain source line numbers.
 export function* markdownLinesOutsideFences(content) {
   let fence = null;
-  for (const line of normalizeContent(content).split('\n')) {
+  for (const [index, line] of normalizeContent(content).split('\n').entries()) {
+    const source = index === 0 ? line.replace(/^\uFEFF/, '') : line;
     // A nonblank line outside the list item's indentation ends its fence.
-    if (fence?.indent && !line.startsWith(' '.repeat(fence.indent)) && line.trim()) fence = null;
-    const indent = fence ? fence.indent : (line.match(LIST_ITEM_PREFIX_RE)?.[0].length || 0);
-    const marker = line.slice(indent).match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
+    if (fence?.indent && !source.startsWith(' '.repeat(fence.indent)) && source.trim()) fence = null;
+    const indent = fence ? fence.indent : (source.match(LIST_ITEM_PREFIX_RE)?.[0].length || 0);
+    const marker = source.slice(indent).match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
     if (fence) {
       if (marker && marker[1][0] === fence.marker[0] && marker[1].length >= fence.marker.length && !marker[2].trim()) {
         fence = null;

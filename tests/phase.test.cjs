@@ -445,6 +445,17 @@ describe('Phase 18 deterministic CLI mechanics', () => {
     assert.strictEqual(JSON.parse(result.output).error, 'missing_phase');
   });
 
+  test('phase-status preserves a roadmap fence opened after a UTF-8 BOM', async () => {
+    const roadmap = path.join(tmpDir, '.work', 'ROADMAP.md');
+    const example = '\uFEFF~~~md\n- [ ] **Phase 01: Example**\n~~~\n\n';
+    fs.writeFileSync(roadmap, example + '- [ ] **Phase 01: Live**\n');
+
+    const result = await runCliAsMain(tmpDir, ['phase-status', '01', 'in_progress', '--no-update-notice']);
+    assert.strictEqual(result.exitCode, 0, result.output);
+    assert.deepStrictEqual(fs.readFileSync(roadmap), Buffer.from(example + '- [-] **Phase 01: Live**\n'));
+    assert.strictEqual(JSON.parse(result.output).changed, true);
+  });
+
   test('phase-status refuses to edit an archive inside a roadmap list item', async () => {
     const roadmap = path.join(tmpDir, '.work', 'ROADMAP.md');
     const content = '- <details><summary>v1</summary>\n\n  - [x] **Phase 01: Old**\n\n  </details>\n\n- [ ] **Phase 02: Live**\n';
