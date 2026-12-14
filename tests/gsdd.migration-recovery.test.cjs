@@ -273,6 +273,27 @@ test('a journaled append keeps existing gitignore rules after finishing', async 
   }
 });
 
+test('a journaled copy honors no-overwrite options', async (t) => {
+  const { cpSync } = await import('../bin/lib/migration-writes.mjs');
+  const { cwd, openJournal } = await migrationJournalFixture(t);
+  const source = path.join(cwd, 'template.md');
+  const target = path.join(cwd, 'goal.md');
+  fs.writeFileSync(source, 'new');
+  fs.writeFileSync(target, 'original');
+  const journal = openJournal();
+  assert.throws(() => journal.run(() => cpSync(source, target, {
+    force: false, errorOnExist: true,
+  })), { code: 'ERR_FS_CP_EEXIST' });
+  journal.run(() => cpSync(source, target, { force: false }));
+  assert.equal(fs.readFileSync(target, 'utf8'), 'original');
+  assert.equal(journal.recoveryDirectory, null);
+
+  fs.unlinkSync(target);
+  journal.run(() => cpSync(source, target, { force: false, errorOnExist: true }));
+  journal.finish();
+  assert.equal(fs.readFileSync(target, 'utf8'), 'new');
+});
+
 test('retry restores a torn legacy gitignore write only for a verified prefix', async (t) => {
   const { writeFileAtomic } = await import('../bin/lib/atomic-write.mjs');
   const { createMigrationWriteJournal, withMigrationWrite } = await import('../bin/lib/migration-writes.mjs');

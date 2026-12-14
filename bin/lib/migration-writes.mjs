@@ -127,7 +127,19 @@ export function writeFileSync(path, bytes, ...args) {
 
 export function cpSync(source, destination, ...args) {
   const journal = activeJournal.getStore();
-  if (journal) return journal.replace(destination, fs.readFileSync(source), { mode: fs.statSync(source).mode });
+  if (journal) {
+    const [options] = args;
+    const { mode } = fs.statSync(source);
+    if (options?.force === false && fs.lstatSync(destination, { throwIfNoEntry: false })) {
+      if (options.errorOnExist) {
+        throw Object.assign(new Error(`Target already exists: ${destination}`), {
+          code: 'ERR_FS_CP_EEXIST', path: destination, syscall: 'cp',
+        });
+      }
+      return;
+    }
+    return journal.replace(destination, fs.readFileSync(source), { mode });
+  }
   return migrationMutation('cpSync', destination, () => fs.cpSync(source, destination, ...args));
 }
 
