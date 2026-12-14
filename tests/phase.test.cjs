@@ -476,6 +476,8 @@ describe('Phase 18 deterministic CLI mechanics', () => {
   for (const [label, opener] of [
     ['a list continuation', '- History\n\n    <details><summary>v1</summary>'],
     ['a compact nested list', '- - <details><summary>v1</summary>'],
+    ['a wrapped opening tag', '- <details\n  open><summary>v1</summary>'],
+    ['a checked milestone item', '- [x] <details><summary>v1</summary>'],
   ]) {
     test('phase-status preserves a roadmap archive opened in ' + label, async () => {
       const roadmap = path.join(tmpDir, '.work', 'ROADMAP.md');
