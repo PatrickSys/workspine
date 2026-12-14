@@ -8,7 +8,7 @@ const PHASE_DETAIL_HEADING_RE = /^(#{3,})\s+Phase\s+(\d+(?:\.\d+)*[a-z]?)(?::|$)
 const PHASE_DETAIL_STATUS_RE = /^\s*\*\*Status\*\*:\s*\[([ x-])\]/i;
 const ACTIVE_MILESTONE_HEADING_RE = /^#{2,3}\s+(v[^\s]+)\s+(.+)$/im;
 const MILESTONE_LEDGER_HEADING_RE = /^##\s+(?:(✅)\s+)?(v[^\s]+)\s*(?:—|-)?\s*(.*)$/i;
-const DETAILS_TAG_RE = /^ {0,3}<\/?details(?:\s|>)/i;
+const DETAILS_TAG_RE = /^<\/?details(?:\s|>)/i;
 const LIST_ITEM_PREFIX_RE = /^ {0,3}(?:[-+*]|\d{1,9}[.)]) {1,4}(?=\S)/;
 
 export function evaluateLifecycleState({ planningDir, provenance = null } = {}) {
@@ -196,6 +196,34 @@ function normalizePhaseStatus(marker) {
   return 'not_started';
 }
 
+function markdownColumn(whitespace, column = 0) {
+  for (const char of whitespace) {
+    column += char === '\t' ? 4 - (column % 4) : 1;
+  }
+  return column;
+}
+
+function readListBlock(text, indent, listIndents) {
+  let block = text;
+  let column = indent;
+  if (block) {
+    // Blank lines can separate blocks inside the same list item.
+    while (indent < (listIndents.at(-1) ?? 0)) listIndents.pop();
+    while (column - (listIndents.at(-1) ?? 0) <= 3) {
+      const item = block.match(/^([-+*]|\d{1,9}[.)])([ \t]+)(?=\S)/);
+      if (!item) break;
+      const markerEnd = column + item[1].length;
+      const contentColumn = markdownColumn(item[2], markerEnd);
+      if (contentColumn - markerEnd > 4) break;
+      listIndents.push(contentColumn);
+      column = contentColumn;
+      block = block.slice(item[0].length);
+    }
+  }
+  const listIndent = listIndents.at(-1) ?? 0;
+  return { block, blockIndent: column - listIndent, listIndent };
+}
+
 // Yield a placeholder for fenced lines so callers can retain source line numbers.
 export function* markdownLinesOutsideFences(content) {
   let fence = null;
@@ -220,19 +248,21 @@ export function* markdownLinesOutsideFences(content) {
 }
 
 export function* scanRoadmapLines(roadmap) {
+  const listIndents = [];
   const archiveIndents = [];
   let index = -1;
   for (const line of markdownLinesOutsideFences(roadmap)) {
     index += 1;
     if (line === null) continue;
     const source = index === 0 ? line.replace(/^\uFEFF/, '') : line;
-    if (source.trim()) {
-      const indent = source.match(/^ */)[0].length;
+    const leading = source.match(/^[ \t]*/)[0];
+    const indent = markdownColumn(leading);
+    const text = source.slice(leading.length);
+    if (text) {
       while (indent < (archiveIndents.at(-1) || 0)) archiveIndents.pop();
     }
-    const listIndent = source.match(LIST_ITEM_PREFIX_RE)?.[0].length || 0;
-    const block = source.slice(listIndent);
-    const tags = DETAILS_TAG_RE.test(block) ? [...block.matchAll(/<\/?details\b[^>]*>/gi)] : [];
+    const { block, blockIndent, listIndent } = readListBlock(text, indent, listIndents);
+    const tags = blockIndent <= 3 && DETAILS_TAG_RE.test(block) ? [...block.matchAll(/<\/?details\b[^>]*>/gi)] : [];
     const archived = archiveIndents.length > 0 || tags.length > 0;
     for (const [tag] of tags) {
       if (tag.startsWith('</')) archiveIndents.pop();
