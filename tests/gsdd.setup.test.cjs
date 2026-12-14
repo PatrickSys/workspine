@@ -290,6 +290,46 @@ describe('gsdd setup facade', () => {
     assert.ok(Object.hasOwn(manifest.adapterFiles, 'AGENTS.md'));
   });
 
+  test('shared init leaves the mode of another user’s unchanged helper alone', (t) => {
+    if (process.platform === 'win32') return t.skip('requires POSIX modes');
+    fs.chmodSync(tmpDir, 0o2775);
+    const cli = (args, env) => runInstalled(path.join(ROOT, 'bin/gsdd.mjs'), tmpDir, args, env);
+    const initArgs = ['init', '--auto', '--tools', 'agents'];
+    const originalUmask = process.umask(0o002);
+    try {
+      const setup = cli(['setup', '--yes']);
+      assert.strictEqual(setup.status, 0, setup.stdout + setup.stderr);
+      const helper = path.join(tmpDir, '.work/bin/gsdd.mjs');
+      assert.strictEqual(fs.statSync(helper).mode & 0o777, 0o755);
+
+      // Model Linux refusing chmod to a non-owner, without requiring a second
+      // OS account on the test runner. Filesystem reads and writes stay real.
+      const denyNonOwnerChmod = `
+        import fs from 'node:fs';
+        import { syncBuiltinESMExports } from 'node:module';
+        import { resolve } from 'node:path';
+        const { chmodSync } = fs;
+        fs.chmodSync = (filename, mode) => {
+          if (filename === resolve('.work/bin/gsdd.mjs')) {
+            throw Object.assign(new Error('EPERM: chmod .work/bin/gsdd.mjs'), { code: 'EPERM' });
+          }
+          return chmodSync(filename, mode);
+        };
+        syncBuiltinESMExports();
+      `;
+      const shared = cli(initArgs, {
+        NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent(denyNonOwnerChmod)}`,
+      });
+      const retry = cli(initArgs);
+      assert.strictEqual(shared.status, 0, shared.stdout + shared.stderr);
+      assert.strictEqual(retry.status, 0, retry.stdout + retry.stderr);
+      const manifest = JSON.parse(fs.readFileSync(path.join(tmpDir, '.work/generation-manifest.json')));
+      assert.ok(Object.hasOwn(manifest.adapterFiles, 'AGENTS.md'));
+    } finally {
+      process.umask(originalUmask);
+    }
+  });
+
   test('nested setup preview and consent name both root files', async () => {
     execFileSync('git', ['init', '-q'], { cwd: tmpDir });
     const sub = path.join(tmpDir, 'sub');
