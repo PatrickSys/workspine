@@ -224,12 +224,13 @@ export function* scanRoadmapLines(roadmap) {
   for (const line of markdownLinesOutsideFences(roadmap)) {
     index += 1;
     if (line === null) continue;
-    if (line.trim()) {
-      const indent = line.match(/^ */)[0].length;
+    const source = index === 0 ? line.replace(/^\uFEFF/, '') : line;
+    if (source.trim()) {
+      const indent = source.match(/^ */)[0].length;
       while (indent < (archiveIndents.at(-1) || 0)) archiveIndents.pop();
     }
-    const listIndent = line.match(LIST_ITEM_PREFIX_RE)?.[0].length || 0;
-    const block = line.slice(listIndent);
+    const listIndent = source.match(LIST_ITEM_PREFIX_RE)?.[0].length || 0;
+    const block = source.slice(listIndent);
     const tags = DETAILS_TAG_RE.test(block) ? [...block.matchAll(/<\/?details\b[^>]*>/gi)] : [];
     const archived = archiveIndents.length > 0 || tags.length > 0;
     for (const [tag] of tags) {
