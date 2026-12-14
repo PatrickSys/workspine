@@ -382,6 +382,20 @@ export function createCmdInit(ctx) {
       return;
     }
     const promptApi = ctx.initPromptApi || createInitPromptApi();
+    const resolveSession = async (planningDir) => {
+      const session = await resolveInteractiveInitSession({ ctx: initCtx, promptApi, parsedTools, isAuto });
+      if (session.config || isAuto || !process.stdin.isTTY || existsSync(join(planningDir, 'config.json'))) {
+        return session;
+      }
+
+      // Explicit --tools skips the wizard. Get the tracking choice before
+      // preflight or a legacy move can act on the defaults.
+      const config = typeof promptApi.promptForConfig === 'function'
+        ? await promptApi.promptForConfig(initCtx.cwd)
+        : buildDefaultConfig({ autoAdvance: false });
+      if (!config) throw new Error('Initialization cancelled');
+      return { ...session, config };
+    };
     let interactiveSession;
     let migrationWrites;
     let migration;
@@ -396,12 +410,7 @@ export function createCmdInit(ctx) {
         process.exitCode = 1;
         return;
       }
-      interactiveSession = await resolveInteractiveInitSession({
-        ctx: initCtx,
-        promptApi,
-        parsedTools,
-        isAuto,
-      });
+      interactiveSession = await resolveSession(state.legacyDir);
       try {
         // Validate the existing bytes before moving them. Keep stateDirName at
         // .work so generated content and tracking policy use the destination.
@@ -452,14 +461,9 @@ export function createCmdInit(ctx) {
           throw new Error(`Migration did not establish an active .work/ root${gate.message ? `: ${gate.message}` : '.'}`);
         }
       }
-      interactiveSession ??= await resolveInteractiveInitSession({
-        ctx: initCtx,
-        promptApi,
-        parsedTools,
-        isAuto,
-      });
+      interactiveSession ??= await resolveSession(initCtx.planningDir);
       const initialize = () => initializeWorkspace(initCtx, {
-        interactiveSession, isAuto, promptApi, briefSource, isMigration: Boolean(migration), state, recovery,
+        interactiveSession, isAuto, briefSource, isMigration: Boolean(migration), state, recovery,
       });
       const selectedConfig = await (migration ? migrationWrites.run(initialize) : initialize());
       migration?.complete();
@@ -503,7 +507,7 @@ export function createCmdInit(ctx) {
     if (initializedConfig) printInitializationSuccess(initializedConfig, interactiveSession);
   };
 
-  async function initializeWorkspace(initCtx, { interactiveSession, isAuto, promptApi, briefSource, isMigration, state, recovery }) {
+  function initializeWorkspace(initCtx, { interactiveSession, isAuto, briefSource, isMigration, state, recovery }) {
     const { planningDir, stateDirName } = initCtx;
 
     const existed = existsSync(planningDir);
@@ -563,18 +567,14 @@ export function createCmdInit(ctx) {
 
     installProjectTemplates(initCtx);
     if (templatePlan) applyTemplateRefresh(templatePlan);
-    await ensureConfig({
+    ensureConfig({
       cwd: initCtx.cwd,
       planningDir,
       isAuto,
-      promptApi,
       preselectedConfig: interactiveSession.config,
       stateDirName,
     });
-    // The --tools interactive path may prompt for config inside ensureConfig,
-    // after the earlier read-only preflight snapshot. Re-read the persisted
-    // config so tracking behavior and the final summary describe the bytes that
-    // were actually selected/written, including compatibility-medium partials.
+    // Apply the same defaults to persisted partial configs as preflight does.
     const selectedConfig = readSelectedConfig({ planningDir, isAuto, preselectedConfig: null });
     if (!selectedConfig.commitDocs) {
       ensureGitignoreEntry(initCtx.cwd, `${stateDirName}/`, `  - ensured ${stateDirName}/ is gitignored`);
@@ -1338,7 +1338,7 @@ function stripManifestTimestamp(manifest) {
   return rest;
 }
 
-async function ensureConfig({ cwd, planningDir, stateDirName = '.work', isAuto, promptApi, preselectedConfig = null }) {
+function ensureConfig({ cwd, planningDir, stateDirName = '.work', isAuto, preselectedConfig = null }) {
   const configFile = join(planningDir, 'config.json');
   const ignoreEntry = `${stateDirName}/`;
   const ignoreMsg = `  - ensured ${stateDirName}/ is gitignored`;
@@ -1362,25 +1362,10 @@ async function ensureConfig({ cwd, planningDir, stateDirName = '.work', isAuto, 
     return;
   }
 
-  if (!process.stdin.isTTY) {
-    const config = buildDefaultConfig({ autoAdvance: false });
-    writeFileSync(configFile, JSON.stringify(config, null, 2));
-    console.log(`  - wrote ${stateDirName}/config.json (non-interactive defaults)\n`);
-    if (!config.commitDocs) ensureGitignoreEntry(cwd, ignoreEntry, ignoreMsg);
-    return;
-  }
-
-  const selected = typeof promptApi.promptForConfig === 'function'
-    ? await promptApi.promptForConfig(cwd)
-    : buildDefaultConfig({ autoAdvance: false });
-
-  if (!selected) {
-    throw new Error('Initialization cancelled');
-  }
-
-  writeFileSync(configFile, JSON.stringify(selected, null, 2));
-  console.log(`  - saved ${stateDirName}/config.json (guided wizard)\n`);
-  if (!selected.commitDocs) ensureGitignoreEntry(cwd, ignoreEntry, ignoreMsg);
+  const config = buildDefaultConfig({ autoAdvance: false });
+  writeFileSync(configFile, JSON.stringify(config, null, 2));
+  console.log(`  - wrote ${stateDirName}/config.json (non-interactive defaults)\n`);
+  if (!config.commitDocs) ensureGitignoreEntry(cwd, ignoreEntry, ignoreMsg);
 }
 
 function readSelectedConfig({ planningDir, isAuto, preselectedConfig }) {
