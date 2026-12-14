@@ -111,8 +111,10 @@ export function writeFileSync(path, bytes, ...args) {
   const journal = activeJournal.getStore();
   if (journal) {
     const [options] = args;
-    if (isExclusiveCreate(options?.flag)) return journal.createExclusive(path, bytes, options);
-    return journal.replace(path, bytes);
+    const encoding = typeof options === 'string' ? options : options?.encoding;
+    const output = typeof bytes === 'string' ? Buffer.from(bytes, encoding) : bytes;
+    if (isExclusiveCreate(options?.flag)) return journal.createExclusive(path, output, options);
+    return journal.replace(path, output);
   }
   return mutate('writeFileSync', path, bytes, ...args);
 }
@@ -236,8 +238,7 @@ export function createMigrationWriteJournal(root, replaceFile) {
 
   const journal = {
     tempPath,
-    createExclusive(path, bytes, options) {
-      const output = typeof bytes === 'string' ? Buffer.from(bytes, options.encoding) : bytes;
+    createExclusive(path, output, options) {
       return journal.write(path, (_stat, markChanged) => {
         const fd = migrationMutation('openSync', path, () => {
           const descriptor = fs.openSync(path, options.flag, options.mode);

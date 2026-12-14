@@ -76,6 +76,20 @@ function backups(root) {
     .map((name) => [name, snapshot(path.join(root, name))]));
 }
 
+async function migrationJournalFixture(t) {
+  const { writeFileAtomic } = await import('../bin/lib/atomic-write.mjs');
+  const { createMigrationWriteJournal, writeFileSync } = await import('../bin/lib/migration-writes.mjs');
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'workspine-journal-write-'));
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const receipt = { migrated_at: 'test', pre_migration_tree_sha256: 'test' };
+  const openJournal = () => {
+    const journal = createMigrationWriteJournal(cwd, writeFileAtomic);
+    journal.attach(receipt);
+    return journal;
+  };
+  return { cwd, openJournal, writeFileSync };
+}
+
 function importHook(hook) {
   return { NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent(hook)}` };
 }
@@ -222,6 +236,25 @@ test('a journaled exclusive write preserves an existing destination', async (t) 
   journal.restore();
   assert.equal(fs.existsSync(newPath), false);
   assert.equal(fs.readFileSync(launcher, 'utf8'), 'original');
+});
+
+test('a journaled write records the requested encoding', async (t) => {
+  const { cwd, openJournal, writeFileSync } = await migrationJournalFixture(t);
+  fs.mkdirSync(path.join(cwd, '.work'));
+  const hex = path.join(cwd, '.work', 'new.mjs');
+  const base64 = path.join(cwd, '.work', 'other.mjs');
+  openJournal().run(() => {
+    writeFileSync(hex, '6e6577', { encoding: 'hex' });
+    writeFileSync(base64, 'b3RoZXI=', 'base64');
+  });
+  assert.deepEqual(fs.readFileSync(hex), Buffer.from('new'));
+  assert.deepEqual(fs.readFileSync(base64), Buffer.from('other'));
+
+  const interrupted = openJournal();
+  interrupted.loadInterrupted();
+  interrupted.restore();
+  assert.equal(fs.existsSync(hex), false);
+  assert.equal(fs.existsSync(base64), false);
 });
 
 test('retry restores a torn legacy gitignore write only for a verified prefix', async (t) => {
