@@ -913,7 +913,10 @@ function generatePlanningCliHelpers({ packageName, packageVersion, planningDir, 
     }
     writeGeneratedText(absolutePath, entry.content, { flag: previousHash ? 'w' : 'wx' });
     try {
-      if (!absolutePath.endsWith('.cmd')) chmodSync(absolutePath, 0o755);
+      // chmod requires ownership even when the requested mode is unchanged.
+      if (!absolutePath.endsWith('.cmd') && (lstatSync(absolutePath).mode & 0o7777) !== 0o755) {
+        chmodSync(absolutePath, 0o755);
+      }
     } finally {
       // chmod changes ctime, which is part of the identity checked on cleanup.
       if (!previousHash) created.push({
