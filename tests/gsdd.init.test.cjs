@@ -1905,6 +1905,39 @@ describe('gsdd init and update', () => {
     assert.ok(fs.existsSync(path.join(tmpDir, '.codex', 'agents', 'work-plan-checker.toml')));
   });
 
+  test('interactive --tools checks Git exclusions against the chosen tracking policy', async () => {
+    makeRealGitRoot(tmpDir);
+    fs.writeFileSync(path.join(tmpDir, '.gitignore'), '/.work/\n');
+    const before = snapshotTree(tmpDir);
+    const { createCmdInit } = await import('../bin/lib/init.mjs');
+    const { createCliContext } = await import('../bin/lib/cli-context.mjs');
+    const restoreStdin = setInteractiveStdin();
+    const previousExitCode = process.exitCode;
+    try {
+      for (const commitDocs of [true, false]) {
+        const ctx = createCliContext(tmpDir);
+        let prompted = false;
+        ctx.initPromptApi = {
+          async promptForConfig() {
+            assert.deepStrictEqual(snapshotTree(tmpDir), before);
+            prompted = true;
+            return { rigorProfile: 'high', modelProfile: 'balanced', commitDocs };
+          },
+        };
+        process.exitCode = 0;
+        await createCmdInit(ctx)('--tools', 'claude');
+        assert.strictEqual(process.exitCode, commitDocs ? 1 : 0);
+        if (commitDocs) assert.deepStrictEqual(snapshotTree(tmpDir), before);
+        assert.ok(prompted, 'init must ask about tracking before applying the Git check');
+      }
+      assert.strictEqual(readJson(path.join(tmpDir, '.work/config.json')).commitDocs, false);
+      assert.ok(fs.existsSync(path.join(tmpDir, '.claude/skills/work-plan/SKILL.md')));
+    } finally {
+      process.exitCode = previousExitCode;
+      restoreStdin();
+    }
+  });
+
   test('init is idempotent and upserts the bounded AGENTS block without duplicating it', async () => {
     const agentsPath = path.join(tmpDir, 'AGENTS.md');
     fs.writeFileSync(
