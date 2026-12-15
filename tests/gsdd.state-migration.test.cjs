@@ -30,6 +30,29 @@ function snapshot(root, relative = '') {
     });
 }
 
+test('empty legacy probe recovery requires Linux and stopped-publisher evidence', async () => {
+  const { decideMigrationRecovery } = await loadMigration();
+  const state = { status: 'legacy_migratable' };
+  const probe = { name: '.workspine-recovery-AbCdEf' };
+  const directories = [probe.name];
+  const confirmedStop = () => [probe];
+
+  for (const platform of ['win32', 'darwin']) {
+    assert.strictEqual(decideMigrationRecovery(state, {}, directories, {
+      platform, findStoppedLegacyProbes: confirmedStop,
+    }).action, 'refuse', platform);
+  }
+  assert.strictEqual(decideMigrationRecovery(state, {}, directories, {
+    platform: 'linux', findStoppedLegacyProbes: () => [],
+  }).action, 'refuse');
+  assert.deepStrictEqual(decideMigrationRecovery(state, {}, directories, {
+    platform: 'linux', findStoppedLegacyProbes: confirmedStop,
+  }), { action: 'retry', staleProbes: [probe] });
+  assert.strictEqual(decideMigrationRecovery(state, {}, [...directories, '.workspine-recovery-retained'], {
+    platform: 'linux', findStoppedLegacyProbes: confirmedStop,
+  }).action, 'refuse');
+});
+
 describe('same-parent legacy state migration', () => {
   let tmp;
   beforeEach(() => { tmp = createTempProject(); });

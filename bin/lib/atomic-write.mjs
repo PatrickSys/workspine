@@ -1,14 +1,15 @@
 import {
   closeSync,
+  fchmodSync,
   fsyncSync,
   openSync,
   renameSync,
   unlinkSync,
   writeFileSync,
 } from 'fs';
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import { basename, dirname, join } from 'path';
-import { withMigrationWrite } from './migration-writes.mjs';
+import { migrationMutation, migrationTempPath, withMigrationWrite } from './migration-writes.mjs';
 
 const DEFAULT_OPERATIONS = Object.freeze({
   openSync,
@@ -20,7 +21,7 @@ const DEFAULT_OPERATIONS = Object.freeze({
 });
 
 function defaultCreateTempPath(filePath) {
-  return join(
+  return migrationTempPath(filePath) ?? join(
     dirname(filePath),
     `.${basename(filePath)}.${process.pid}.${randomUUID()}.tmp`,
   );
@@ -39,19 +40,20 @@ export function createAtomicFileWriter({
     unlinkSync: unlinkFile,
   } = operations;
 
-  return function writeFileAtomic(filePath, content) {
-    const tempPath = createTempPath(filePath);
+  return function writeFileAtomic(filePath, content, { mode, createMode, tempPath = createTempPath(filePath) } = {}) {
     let fd = null;
     let ownsTempPath = false;
 
     try {
-      fd = openFile(tempPath, 'wx');
+      fd = migrationMutation('openSync', tempPath, () => openFile(tempPath, 'wx', mode ?? createMode));
       ownsTempPath = true;
-      writeFile(fd, content);
-      syncFile(fd);
+      migrationMutation('writeFileSync', tempPath, () => writeFile(fd, content));
+      // A replacement must keep the original permissions even under a stricter umask.
+      if (mode !== undefined) migrationMutation('fchmodSync', tempPath, () => fchmodSync(fd, mode));
+      migrationMutation('fsyncSync', tempPath, () => syncFile(fd));
       closeFile(fd);
       fd = null;
-      renameFile(tempPath, filePath);
+      migrationMutation('renameSync', filePath, () => renameFile(tempPath, filePath));
       ownsTempPath = false;
     } catch (error) {
       if (fd !== null) {
@@ -63,7 +65,7 @@ export function createAtomicFileWriter({
       }
       if (ownsTempPath) {
         try {
-          unlinkFile(tempPath);
+          migrationMutation('unlinkSync', tempPath, () => unlinkFile(tempPath));
         } catch {
           // Best-effort cleanup only for the temp created by this invocation.
         }
@@ -75,6 +77,9 @@ export function createAtomicFileWriter({
 
 const replaceFile = createAtomicFileWriter();
 
-export function writeFileAtomic(filePath, content) {
-  return withMigrationWrite(filePath, () => replaceFile(filePath, content), { atomic: true });
+export function writeFileAtomic(filePath, content, options) {
+  return withMigrationWrite(filePath, () => replaceFile(filePath, content, options), {
+    atomic: true,
+    expected: () => createHash('sha256').update(content).digest('hex'),
+  });
 }

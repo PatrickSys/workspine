@@ -287,6 +287,8 @@ Compatibility: `npx -y workspine init` remains available for repo-local setup. F
 
 If setup detects a supported legacy `.planning/` state, it offers an optional move into `.work/` because that leaves one current authority and a receipt. The move preserves bytes; declining leaves the legacy state unchanged. Fresh workspaces never show this offer, and migration is never silent.
 
+If migration was interrupted, run `npx -y workspine setup --migrate --yes` again from the same workspace. If setup directs you to `npx -y workspine init` for an older migration, run that command from the workspace root. Setup reports the backup directory when it keeps original versions of files replaced during migration.
+
 Global install writes Workspine-managed files under selected agent homes and records per-runtime manifests. It does not bootstrap project planning state. Each target writes to these directories:
 
 | Target | Global surfaces |

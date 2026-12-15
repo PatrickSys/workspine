@@ -76,6 +76,20 @@ function backups(root) {
     .map((name) => [name, snapshot(path.join(root, name))]));
 }
 
+async function migrationJournalFixture(t) {
+  const { writeFileAtomic } = await import('../bin/lib/atomic-write.mjs');
+  const { createMigrationWriteJournal, writeFileSync } = await import('../bin/lib/migration-writes.mjs');
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'workspine-journal-write-'));
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const receipt = { migrated_at: 'test', pre_migration_tree_sha256: 'test' };
+  const openJournal = () => {
+    const journal = createMigrationWriteJournal(cwd, writeFileAtomic);
+    journal.attach(receipt);
+    return journal;
+  };
+  return { cwd, openJournal, writeFileSync };
+}
+
 function importHook(hook) {
   return { NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent(hook)}` };
 }
@@ -92,7 +106,7 @@ function renameHook(target, action, receiptStatus = null) {
           || JSON.parse(fs.readFileSync(source, 'utf8')).status === ${JSON.stringify(receiptStatus)});
       if (matches && ${JSON.stringify(action)} === 'before') process.exit(73);
       if (matches && ${JSON.stringify(action)} === 'pause') {
-        fs.writeSync(1, 'paused before rename');
+        fs.writeSync(1, 'paused at migration checkpoint');
         Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30_000);
         process.exit(74);
       }
@@ -106,8 +120,29 @@ function renameHook(target, action, receiptStatus = null) {
   `);
 }
 
-async function withPausedMigration(cwd, whilePaused, entry = MAIN_CLI, args = MIGRATE) {
-  const hook = renameHook('.work', 'pause');
+function legacyProbeHook(pause = false) {
+  return importHook(`
+    import fs from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    import { resolve } from 'node:path';
+    const { mkdtempSync } = fs;
+    fs.mkdtempSync = (prefix, ...args) => {
+      const directory = mkdtempSync(prefix, ...args);
+      if (prefix === resolve('.workspine-recovery-')) {
+        if (${pause}) {
+          fs.writeSync(1, 'paused at migration checkpoint');
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30_000);
+          process.exit(74);
+        }
+        process.exit(73);
+      }
+      return directory;
+    };
+    syncBuiltinESMExports();
+  `);
+}
+
+async function withPausedMigration(cwd, whilePaused, entry = MAIN_CLI, args = MIGRATE, hook = renameHook('.work', 'pause')) {
   let child;
   const paused = new Promise((resolve, reject) => {
     child = execFile(process.execPath, [entry, ...args], childOptions(cwd, hook), (error) => {
@@ -116,7 +151,7 @@ async function withPausedMigration(cwd, whilePaused, entry = MAIN_CLI, args = MI
     let output = '';
     child.stdout.on('data', (data) => {
       output += data;
-      if (output.includes('paused before rename')) resolve();
+      if (output.includes('paused at migration checkpoint')) resolve();
     });
   });
   const stopped = once(child, 'close');
@@ -155,6 +190,228 @@ async function migrate(root, entry, name, hook) {
   expectStatus(await cli(entry, MIGRATE, workspace, hook), hook ? 73 : 0);
   return workspace;
 }
+
+test('migration commands agree when an empty legacy probe cannot be verified', async (t) => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'workspine-unverified-probe-'));
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+  fs.mkdirSync(path.join(cwd, '.planning'));
+  writeJson(path.join(cwd, '.planning', 'config.json'), { initVersion: 'v1.1' });
+  fs.mkdtempSync(path.join(cwd, '.workspine-recovery-'));
+  const before = snapshot(cwd);
+  const hook = importHook("Object.defineProperty(process, 'platform', { value: 'win32' });");
+  const guidance = /Stop any running migration, preserve this workspace, and restore a pre-migration backup/;
+
+  for (const args of [MIGRATE, HEALTH, ['init', '--migrate']]) {
+    await t.test(args.join(' '), async () => {
+      const result = await cli(MAIN_CLI, args, cwd, hook);
+      expectStatus(result, 1);
+      if (args === HEALTH) {
+        const { errors } = JSON.parse(result.output);
+        assert.match(errors.find(({ id }) => id === 'E1').fix, guidance);
+        assert.doesNotMatch(result.output, /workspine init --migrate/);
+      } else {
+        assert.match(result.output, guidance);
+      }
+      assert.deepEqual(snapshot(cwd), before);
+    });
+  }
+});
+
+test('a journaled exclusive write preserves an existing destination', async (t) => {
+  const { writeFileAtomic } = await import('../bin/lib/atomic-write.mjs');
+  const { createMigrationWriteJournal, writeFileSync } = await import('../bin/lib/migration-writes.mjs');
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'workspine-exclusive-write-'));
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const launcher = path.join(cwd, LAUNCHER);
+  fs.mkdirSync(path.dirname(launcher), { recursive: true });
+  fs.writeFileSync(launcher, 'original');
+  const journal = createMigrationWriteJournal(cwd, writeFileAtomic);
+  journal.attach({ migrated_at: 'test', pre_migration_tree_sha256: 'test' });
+
+  assert.throws(() => journal.run(() => writeFileSync(launcher, 'new', { flag: 'wx' })), { code: 'EEXIST' });
+  assert.equal(fs.readFileSync(launcher, 'utf8'), 'original');
+  const newPath = path.join(path.dirname(launcher), 'new.mjs');
+  journal.run(() => writeFileSync(newPath, '6e6577', { flag: 'wx', encoding: 'hex' }));
+  assert.equal(fs.readFileSync(newPath, 'utf8'), 'new');
+  journal.restore();
+  assert.equal(fs.existsSync(newPath), false);
+  assert.equal(fs.readFileSync(launcher, 'utf8'), 'original');
+});
+
+test('a journaled write records the requested encoding', async (t) => {
+  const { cwd, openJournal, writeFileSync } = await migrationJournalFixture(t);
+  fs.mkdirSync(path.join(cwd, '.work'));
+  const hex = path.join(cwd, '.work', 'new.mjs');
+  const base64 = path.join(cwd, '.work', 'other.mjs');
+  openJournal().run(() => {
+    writeFileSync(hex, '6e6577', { encoding: 'hex' });
+    writeFileSync(base64, 'b3RoZXI=', 'base64');
+  });
+  assert.deepEqual(fs.readFileSync(hex), Buffer.from('new'));
+  assert.deepEqual(fs.readFileSync(base64), Buffer.from('other'));
+
+  const interrupted = openJournal();
+  interrupted.loadInterrupted();
+  interrupted.restore();
+  assert.equal(fs.existsSync(hex), false);
+  assert.equal(fs.existsSync(base64), false);
+});
+
+test('a journaled append keeps existing gitignore rules after finishing', async (t) => {
+  const { cwd, openJournal, writeFileSync } = await migrationJournalFixture(t);
+  const target = path.join(cwd, '.gitignore');
+  const original = 'node_modules/\n';
+  const addition = '.work/.local/\n';
+  const flags = ['a', 'sa+', fs.constants.O_APPEND | fs.constants.O_WRONLY];
+  for (const flag of flags) {
+    fs.writeFileSync(target, original);
+    const journal = openJournal();
+    journal.run(() => writeFileSync(target, addition, { flag }));
+    openJournal().loadInterrupted();
+    journal.finish();
+    assert.equal(fs.readFileSync(target, 'utf8'), original + addition);
+  }
+});
+
+test('a journaled non-truncating write keeps the untouched suffix', async (t) => {
+  const { cwd, openJournal, writeFileSync } = await migrationJournalFixture(t);
+  const target = path.join(cwd, 'goal.md');
+  const missing = path.join(cwd, 'missing.md');
+  fs.writeFileSync(target, 'original');
+  const journal = openJournal();
+  journal.run(() => {
+    assert.throws(() => writeFileSync(missing, 'new', { flag: 'r+' }), { code: 'ENOENT' });
+    writeFileSync(target, 'new', { flag: 'r+' });
+  });
+  journal.finish();
+  assert.equal(fs.readFileSync(target, 'utf8'), 'newginal');
+  assert.equal(fs.existsSync(missing), false);
+});
+
+test('a journaled copy preserves a destination excluded by the filter', async (t) => {
+  const { cpSync } = await import('../bin/lib/migration-writes.mjs');
+  const { cwd, openJournal } = await migrationJournalFixture(t);
+  const source = path.join(cwd, 'template.md');
+  const target = path.join(cwd, 'goal.md');
+  fs.writeFileSync(source, 'new');
+  fs.writeFileSync(target, 'original');
+  const journal = openJournal();
+  journal.run(() => cpSync(source, target, {
+    filter(from, to) {
+      assert.equal(from, source);
+      assert.equal(to, target);
+      return false;
+    },
+  }));
+  journal.finish();
+  assert.equal(fs.readFileSync(target, 'utf8'), 'original');
+});
+
+test('a journaled copy honors no-overwrite options', async (t) => {
+  const { cpSync } = await import('../bin/lib/migration-writes.mjs');
+  const { cwd, openJournal } = await migrationJournalFixture(t);
+  const source = path.join(cwd, 'template.md');
+  const target = path.join(cwd, 'goal.md');
+  fs.writeFileSync(source, 'new');
+  fs.writeFileSync(target, 'original');
+  const journal = openJournal();
+  assert.throws(() => journal.run(() => cpSync(source, target, {
+    force: false, errorOnExist: true,
+  })), { code: 'ERR_FS_CP_EEXIST' });
+  journal.run(() => cpSync(source, target, { force: false }));
+  assert.equal(fs.readFileSync(target, 'utf8'), 'original');
+  assert.equal(journal.recoveryDirectory, null);
+
+  fs.unlinkSync(target);
+  journal.run(() => cpSync(source, target, { force: false, errorOnExist: true }));
+  journal.finish();
+  assert.equal(fs.readFileSync(target, 'utf8'), 'new');
+});
+
+test('a journaled write honors private creation modes and umask', { skip: process.platform === 'win32' }, async (t) => {
+  const { cwd, openJournal, writeFileSync } = await migrationJournalFixture(t);
+  fs.chmodSync(cwd, 0o755);
+  const goal = path.join(cwd, 'goal.md');
+  const gitignore = path.join(cwd, '.gitignore');
+  const journal = openJournal();
+  const previousUmask = process.umask(0o022);
+  try {
+    journal.run(() => writeFileSync(goal, 'private draft', { mode: 0o600 }));
+    assert.equal(fs.statSync(goal).mode & 0o777, 0o600);
+    journal.run(() => writeFileSync(goal, 'revised draft', { mode: 0o644 }));
+    assert.equal(fs.statSync(goal).mode & 0o777, 0o600);
+
+    process.umask(0o077);
+    journal.run(() => writeFileSync(gitignore, 'local/\n', { mode: 0o666 }));
+    assert.equal(fs.statSync(gitignore).mode & 0o777, 0o600);
+    journal.finish();
+    assert.equal(fs.readFileSync(goal, 'utf8'), 'revised draft');
+  } finally {
+    process.umask(previousUmask);
+  }
+});
+
+test('retry restores a torn legacy gitignore write only for a verified prefix', async (t) => {
+  const { writeFileAtomic } = await import('../bin/lib/atomic-write.mjs');
+  const { createMigrationWriteJournal, withMigrationWrite } = await import('../bin/lib/migration-writes.mjs');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'workspine-gitignore-retry-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const original = 'node_modules/\n';
+  for (const commitDocs of [true, false]) {
+    const cwd = path.join(root, `partial-gitignore-${commitDocs}`);
+    fs.mkdirSync(path.join(cwd, '.planning'), { recursive: true });
+    writeJson(path.join(cwd, '.planning', 'config.json'), { initVersion: 'v1.1', commitDocs });
+    const gitignore = path.join(cwd, '.gitignore');
+    fs.writeFileSync(gitignore, original);
+    expectStatus(await cli(MAIN_CLI, MIGRATE, cwd, renameHook(RECEIPT, 'after', 'pending')), 73);
+    const journal = createMigrationWriteJournal(cwd, writeFileAtomic);
+    journal.attach(json(path.join(cwd, RECEIPT)));
+    const first = `${original}.work/\n`;
+    const output = `${commitDocs ? original : first}.work/.local/\n`;
+    const partial = 'node_';
+    const legacyWrite = (expected, bytes) =>
+      withMigrationWrite(gitignore, () => fs.writeFileSync(gitignore, bytes), {
+        expected: () => createHash('sha256').update(expected).digest('hex'),
+      });
+    journal.run(() => {
+      if (!commitDocs) legacyWrite(first, first);
+      legacyWrite(output, partial);
+    });
+    assert.equal(fs.readFileSync(path.join(journal.recoveryDirectory, 'files', '.gitignore'), 'utf8'), original);
+
+    fs.writeFileSync(gitignore, 'user_');
+    const before = snapshot(cwd);
+    const refused = await cli(MAIN_CLI, MIGRATE, cwd);
+    expectStatus(refused, 1);
+    assert.match(refused.output, /Migration output changed after interruption: \.gitignore/);
+    assert.deepEqual(snapshot(cwd), before);
+
+    fs.writeFileSync(gitignore, partial);
+    expectStatus(await cli(MAIN_CLI, MIGRATE, cwd), 0);
+    assert.equal(fs.readFileSync(gitignore, 'utf8'), output);
+    assert.equal(json(path.join(cwd, RECEIPT)).status, 'complete');
+  }
+});
+
+test('a retry preserves unrelated bytes at a completed write’s temporary path', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'workspine-scratch-retry-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const legacySource = path.join(root, 'legacy-source');
+  expectStatus(await run('git', ['clone', '--shared', '--quiet', '--branch', 'v0.27.0', REPO, legacySource], root), 0);
+  const cwd = path.join(root, 'workspace');
+  fs.mkdirSync(cwd);
+  expectStatus(await cli(path.join(legacySource, 'bin', 'gsdd.mjs'), ['init', '--auto', '--tools', 'agents'], cwd), 0);
+  expectStatus(await cli(MAIN_CLI, MIGRATE, cwd, renameHook(MANIFEST, 'after')), 73);
+  const [recovery] = Object.keys(backups(cwd));
+  const transaction = recovery.slice('.workspine-recovery-'.length);
+  const scratch = path.join(cwd, '.work', 'bin', `.gsdd.mjs.${transaction}.migration-tmp`);
+  fs.writeFileSync(scratch, 'my notes\n', { flag: 'wx' });
+  const before = snapshot(cwd);
+  const retry = await cli(MAIN_CLI, MIGRATE, cwd);
+  expectStatus(retry, 1);
+  assert.match(retry.output, /Migration output changed after interruption: .*\.gsdd\.mjs\..*\.migration-tmp/);
+  assert.deepEqual(snapshot(cwd), before);
+});
 
 test('migration recovery matrix matches release repairs and refuses interrupted migrations', { concurrency: 4 }, async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'workspine-migration-recovery-'));
@@ -244,11 +501,26 @@ test('migration recovery matrix matches release repairs and refuses interrupted 
   expectStatus(await run('git', ['checkout', '--quiet', '--force', 'v0.36.0'], source), 0);
   writeJson(packageFile, { ...json(packageFile), version: '0.36.0' });
 
-  const [releaseBeforeRename, mainBeforeRename, releaseAfterRename, baseBeforeRename] = await Promise.all([
+  const [releaseBeforeRename, mainBeforeRename, releaseAfterRename, baseBeforeRename, releaseAfterReceipt, releaseDuringRefresh] = await Promise.all([
     interruptLegacy('release-before-rename', releaseCli, 'before'),
     interruptLegacy('main-before-rename', MAIN_CLI, 'before'),
     interruptLegacy('release-after-rename', releaseCli, 'after'),
     interruptLegacy('base-before-rename', baseCli, 'before'),
+    (async () => {
+      const workspace = path.join(root, 'release-after-receipt');
+      fs.cpSync(legacySeed, workspace, { recursive: true });
+      expectStatus(await cli(releaseCli, MIGRATE, workspace, renameHook(RECEIPT, 'after')), 73);
+      return workspace;
+    })(),
+    (async () => {
+      const workspace = path.join(root, 'release-during-refresh');
+      fs.cpSync(legacySeed, workspace, { recursive: true });
+      const template = '.work/templates/delegates/approach-explorer.md';
+      expectStatus(await cli(releaseCli, MIGRATE, workspace, renameHook(template, 'after')), 73);
+      assert.notEqual(snapshot(path.join(workspace, template)), snapshot(path.join(legacySeed, template.replace('.work/', '.planning/'))));
+      assert.ok(Object.keys(backups(workspace)).length > 0);
+      return workspace;
+    })(),
   ]);
   assert.deepEqual(snapshot(releaseBeforeRename), legacyBefore);
   const { [MARKER]: pendingRecord, ...mainBefore } = snapshot(mainBeforeRename);
@@ -263,6 +535,19 @@ test('migration recovery matrix matches release repairs and refuses interrupted 
   assert.equal(snapshot(path.join(releaseAfterRename, MARKER)), null);
   assert.match(fs.readFileSync(path.join(releaseAfterRename, LAUNCHER), 'utf8'), /Usage: node \.planning\/bin\/gsdd\.mjs /);
   assert.equal(json(path.join(releaseAfterRename, MANIFEST)).runtimeHelpers['bin/gsdd.mjs'], hash(path.join(releaseAfterRename, LAUNCHER)));
+  const { 'migration-receipt.json': statuslessReceipt, ...releaseMoved } = snapshot(path.join(releaseAfterReceipt, '.work'));
+  assert.ok(statuslessReceipt);
+  assert.equal(json(path.join(releaseAfterReceipt, RECEIPT)).status, undefined);
+  assert.equal(snapshot(path.join(releaseAfterReceipt, '.planning')), null);
+  assert.deepEqual(releaseMoved, legacyBefore['.planning']);
+  const releaseProbe = path.join(root, 'release-storage-probe');
+  fs.cpSync(legacySeed, releaseProbe, { recursive: true });
+  expectStatus(await cli(releaseCli, MIGRATE, releaseProbe, legacyProbeHook()), 73);
+  const probeDirectories = backups(releaseProbe);
+  assert.deepEqual(Object.values(probeDirectories), [{}]);
+  assert.deepEqual(snapshot(path.join(releaseProbe, '.planning')), legacyBefore['.planning']);
+  assert.equal(snapshot(path.join(releaseProbe, MARKER)), null);
+  assert.equal(snapshot(path.join(releaseProbe, '.work')), null);
 
   const [clean, completed, pending, absent] = await Promise.all([
     migrate(root, MAIN_CLI, 'main-clean'),
@@ -347,6 +632,11 @@ test('migration recovery matrix matches release repairs and refuses interrupted 
       seed: releaseBeforeRename, commands: [MIGRATE, HEALTH], tag: ['migrate', 'migrate-from-health'],
     },
     {
+      name: 'v0.36.0 stops before moving state and leaves an empty storage probe',
+      seed: releaseProbe, commands: [MIGRATE, ['init', '--migrate']], tag: ['migrate', 'migrate'],
+      main: process.platform === 'linux' ? undefined : refuse, removeProbe: true,
+    },
+    {
       name: 'main stops before moving an intact v0.27.0 workspace and leaves a pending record',
       seed: mainBeforeRename, commands: [MIGRATE, HEALTH], tag: ['migrate', 'migrate-from-health'],
     },
@@ -358,7 +648,7 @@ test('migration recovery matrix matches release repairs and refuses interrupted 
     {
       name: 'standalone pending record file beside an intact legacy tree',
       seed: baseBeforeRename, commands: [MIGRATE, ['init', '--migrate']], marker: 'standalone',
-      tag: ['migrate', 'migrate'], main: refuse,
+      tag: ['migrate', 'migrate'], main: process.platform === 'linux' ? undefined : refuse,
     },
     {
       name: 'retained recovery files beside an intact legacy tree and a stopped migration',
@@ -371,6 +661,23 @@ test('migration recovery matrix matches release repairs and refuses interrupted 
       tag: ['keep', 'repair', 'ownership-refusal', 'health-gap'],
       main: ['repair-guidance', 'repair', 'ownership-refusal', 'health-gap'],
     },
+    {
+      name: 'v0.36.0 stops immediately after publishing its statusless receipt',
+      seed: releaseAfterReceipt, commands: [MIGRATE, ['init']],
+      tag: ['refuse', 'receipt-repair'],
+      main: ['receipt-repair-guidance', 'receipt-repair'],
+    },
+    {
+      name: 'v0.36.0 stops after replacing its first template and retains a backup',
+      seed: releaseDuringRefresh, commands: [MIGRATE, ['init']],
+      tag: ['refuse', 'receipt-repair'],
+      main: ['receipt-repair-guidance', 'receipt-repair'],
+    },
+    {
+      name: 'statusless v0.36.0 receipt repair preserves an unowned adapter',
+      seed: releaseAfterReceipt, commands: [['init']],
+      consumerAdapter: true, tag: ['adapter-refusal'],
+    },
   ];
 
   const runRow = (row, index) =>
@@ -382,6 +689,12 @@ test('migration recovery matrix matches release repairs and refuses interrupted 
             const cwd = row.link?.sibling ? path.join(root, name, 'current') : path.join(root, name);
             if (row.interruptBase) await interruptLegacy(name, baseCli, 'before');
             else fs.cpSync(row.seed, cwd, { recursive: true });
+            if (row.removeProbe) {
+              // cpSync recreates directories with the default mode.
+              for (const probe of Object.keys(probeDirectories)) {
+                fs.chmodSync(path.join(cwd, probe), fs.statSync(path.join(row.seed, probe)).mode);
+              }
+            }
             const launcher = path.join(cwd, LAUNCHER);
             const manifest = path.join(cwd, MANIFEST);
             const receipt = path.join(cwd, RECEIPT);
@@ -408,6 +721,11 @@ test('migration recovery matrix matches release repairs and refuses interrupted 
             if (row.marker === 'file') writeJson(marker, { ...completeReceipt, status: 'pending' });
             if (row.marker === 'other') writeJson(marker, { ...completeReceipt, status: 'pending', pre_migration_tree_sha256: 'a'.repeat(64) });
             if (row.changedLegacy) fs.writeFileSync(path.join(cwd, '.planning', 'changed.txt'), 'consumer edit\n');
+            if (row.consumerAdapter) {
+              const skill = path.join(cwd, '.agents', 'skills', 'work-new-project', 'SKILL.md');
+              fs.mkdirSync(path.dirname(skill), { recursive: true });
+              fs.writeFileSync(skill, 'consumer edit\n');
+            }
             if (row.retainedBackup) {
               const retained = path.join(cwd, '.workspine-recovery-retained');
               fs.mkdirSync(retained);
@@ -444,6 +762,9 @@ test('migration recovery matrix matches release repairs and refuses interrupted 
               assert.equal(json(receipt).status, cliName === 'main' ? 'complete' : undefined);
               assert.deepEqual(fs.readFileSync(path.join(cwd, '.work', 'consumer.bin')), CANARY);
               assert.equal(hash(launcher), json(manifest).runtimeHelpers['bin/gsdd.mjs']);
+              if (row.removeProbe && cliName === 'main') {
+                for (const probe of Object.keys(beforeBackups)) assert.equal(snapshot(path.join(cwd, probe)), null);
+              }
               return;
             }
             if (outcome === 'health-gap') {
@@ -458,7 +779,7 @@ test('migration recovery matrix matches release repairs and refuses interrupted 
               }
               return;
             }
-            if (outcome === 'repair-guidance' || outcome === 'ownership-refusal') {
+            if (['repair-guidance', 'receipt-repair-guidance', 'ownership-refusal', 'adapter-refusal'].includes(outcome)) {
               expectStatus(result, 1);
               assert.doesNotMatch(result.output, /state already exists|Setup complete|Repository update complete/);
               assert.deepEqual(snapshot(cwd), before);
@@ -466,8 +787,13 @@ test('migration recovery matrix matches release repairs and refuses interrupted 
                 assert.match(result.output, /generation manifest ownership is missing or corrupt/);
                 return;
               }
-              assert.match(result.output, /Incomplete legacy migration.*npx -y workspine init/);
-              expectStatus(await cli(entry, ['init'], cwd), 0);
+              if (outcome === 'adapter-refusal') {
+                assert.match(result.output, /Refusing adapter update: .*work-new-project.*not generation-manifest-owned/);
+                return;
+              }
+              const repair = /Incomplete legacy migration.*run `npx -y workspine (init)`/i.exec(result.output);
+              assert.ok(repair, result.output);
+              expectStatus(await cli(entry, [repair[1]], cwd), 0);
             } else {
               expectStatus(result, outcome === 'refuse' ? 1 : 0);
             }
@@ -500,6 +826,9 @@ test('migration recovery matrix matches release repairs and refuses interrupted 
               if (outcome === 'repair' || outcome === 'repair-guidance') {
                 assert.match(fs.readFileSync(launcher, 'utf8'), /Usage: node \.work\/bin\/gsdd\.mjs /);
                 assert.equal(snapshot(receipt), null);
+              } else if (outcome === 'receipt-repair' || outcome === 'receipt-repair-guidance') {
+                assert.match(fs.readFileSync(launcher, 'utf8'), /Usage: node \.work\/bin\/gsdd\.mjs /);
+                assert.deepEqual(json(receipt), cliName === 'main' ? { ...beforeReceipt, status: 'complete' } : beforeReceipt);
               } else if (cliName === 'main') {
                 assert.deepEqual(json(receipt), { ...beforeReceipt, status: 'complete' });
               }
@@ -564,6 +893,145 @@ test('migration recovery matrix matches release repairs and refuses interrupted 
     }
     expectStatus(await cli(MAIN_CLI, MIGRATE, cwd), 0);
     assert.equal(snapshot(path.join(cwd, MARKER)), null);
+    assert.deepEqual(fs.readFileSync(path.join(cwd, '.work', 'consumer.bin')), CANARY);
+  });
+
+  await t.test('a live migration keeps its empty claim before owner publication', { skip: process.platform !== 'linux' }, async () => {
+    const cwd = path.join(root, 'live-empty-claim');
+    fs.cpSync(legacySeed, cwd, { recursive: true });
+    const hook = importHook(`
+      import fs from 'node:fs';
+      import { syncBuiltinESMExports } from 'node:module';
+      import { resolve } from 'node:path';
+      const { mkdirSync } = fs;
+      fs.mkdirSync = (target, options) => {
+        const result = mkdirSync(target, options);
+        if (target === resolve(${JSON.stringify(MARKER)})) {
+          fs.writeSync(1, 'paused at migration checkpoint');
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30_000);
+          process.exit(74);
+        }
+        return result;
+      };
+      syncBuiltinESMExports();
+    `);
+    await withPausedMigration(cwd, async () => {
+      assert.deepEqual(snapshot(path.join(cwd, MARKER)), {});
+      const before = snapshot(cwd);
+      for (const args of [MIGRATE, ['init', '--migrate']]) {
+        const retry = await cli(MAIN_CLI, args, cwd);
+        expectStatus(retry, 1);
+        assert.match(retry.output, /A previous migration to \.work\/ did not finish/);
+        assert.deepEqual(snapshot(cwd), before);
+      }
+    }, MAIN_CLI, MIGRATE, hook);
+    expectStatus(await cli(MAIN_CLI, MIGRATE, cwd), 0);
+    assert.equal(snapshot(path.join(cwd, MARKER)), null);
+    assert.deepEqual(fs.readFileSync(path.join(cwd, '.work', 'consumer.bin')), CANARY);
+  });
+
+  await t.test('a live v0.36.0 migration keeps its empty storage probe', { skip: process.platform !== 'linux' }, async () => {
+    const cwd = path.join(root, 'live-old-storage-probe');
+    fs.cpSync(legacySeed, cwd, { recursive: true });
+    await withPausedMigration(cwd, async () => {
+      const before = snapshot(cwd);
+      assert.deepEqual(Object.values(backups(cwd)), [{}]);
+      for (const args of [MIGRATE, ['init', '--migrate']]) {
+        const retry = await cli(MAIN_CLI, args, cwd);
+        expectStatus(retry, 1);
+        assert.match(retry.output, /A previous migration to \.work\/ did not finish/);
+        assert.deepEqual(snapshot(cwd), before);
+      }
+      const health = await cli(MAIN_CLI, HEALTH, cwd);
+      expectStatus(health, 1);
+      assert.match(JSON.parse(health.output).errors.find(({ id }) => id === 'E1').fix, /Stop any running migration/);
+      assert.deepEqual(snapshot(cwd), before);
+    }, releaseCli, MIGRATE, legacyProbeHook(true));
+    const before = snapshot(cwd);
+    const health = await cli(MAIN_CLI, HEALTH, cwd);
+    expectStatus(health, 1);
+    assert.match(JSON.parse(health.output).warnings.find(({ id }) => id === 'W13').fix, /setup --migrate --yes/);
+    assert.deepEqual(snapshot(cwd), before);
+    expectStatus(await cli(MAIN_CLI, MIGRATE, cwd), 0);
+    assert.deepEqual(backups(cwd), {});
+    assert.deepEqual(fs.readFileSync(path.join(cwd, '.work', 'consumer.bin')), CANARY);
+  });
+
+  await t.test('retry restores a torn legacy launcher write only for a verified prefix', async () => {
+    const { writeFileAtomic } = await import('../bin/lib/atomic-write.mjs');
+    const { createMigrationWriteJournal, withMigrationWrite } = await import('../bin/lib/migration-writes.mjs');
+    const { buildPlanningCliHelperEntries } = await import('../bin/lib/rendering.mjs');
+    const { name, version } = json(path.join(REPO, 'package.json'));
+    const helpers = buildPlanningCliHelperEntries({ packageName: name, packageVersion: version });
+    const output = Buffer.from(helpers.find((entry) => entry.relativePath === 'bin/gsdd.mjs').content);
+    const cwd = path.join(root, 'partial-launcher');
+    fs.cpSync(legacySeed, cwd, { recursive: true });
+    expectStatus(await cli(MAIN_CLI, MIGRATE, cwd, renameHook(RECEIPT, 'after', 'pending')), 73);
+    const launcher = path.join(cwd, LAUNCHER);
+    const original = fs.readFileSync(launcher);
+    const journal = createMigrationWriteJournal(cwd, writeFileAtomic);
+    journal.attach(json(path.join(cwd, RECEIPT)));
+    // Reproduce the old non-atomic writer stopping after only part of its output.
+    const partial = output.subarray(0, Math.floor(output.length / 2));
+    journal.run(() => withMigrationWrite(launcher, () => fs.writeFileSync(launcher, partial), {
+      expected: () => createHash('sha256').update(output).digest('hex'),
+    }));
+    assert.deepEqual(fs.readFileSync(launcher), partial);
+    assert.deepEqual(fs.readFileSync(path.join(journal.recoveryDirectory, 'files', LAUNCHER)), original);
+
+    const edited = Buffer.from(partial);
+    edited[0] ^= 1;
+    fs.writeFileSync(launcher, edited);
+    const before = snapshot(cwd);
+    const refused = await cli(MAIN_CLI, MIGRATE, cwd);
+    expectStatus(refused, 1);
+    assert.match(refused.output, /Migration output changed after interruption/);
+    assert.deepEqual(snapshot(cwd), before);
+
+    fs.writeFileSync(launcher, partial);
+    expectStatus(await cli(MAIN_CLI, MIGRATE, cwd), 0);
+    assert.deepEqual(fs.readFileSync(launcher), output);
+    assert.equal(json(path.join(cwd, RECEIPT)).status, 'complete');
+    const archive = fs.readdirSync(cwd).find((name) => name.startsWith('.workspine-migration-originals-'));
+    assert.deepEqual(fs.readFileSync(path.join(cwd, archive, 'files', LAUNCHER)), original);
+  });
+
+  await t.test('retry discards a torn temporary launcher and keeps the original until rename', async () => {
+    const cwd = path.join(root, 'partial-launcher-temp');
+    fs.cpSync(legacySeed, cwd, { recursive: true });
+    const original = fs.readFileSync(path.join(cwd, '.planning', 'bin', 'gsdd.mjs'));
+    expectStatus(await cli(MAIN_CLI, MIGRATE, cwd, renameHook(LAUNCHER, 'before')), 73);
+    const launcher = path.join(cwd, LAUNCHER);
+    assert.deepEqual(fs.readFileSync(launcher), original);
+    const [temp] = fs.readdirSync(path.dirname(launcher)).filter((name) => name.endsWith('.migration-tmp'));
+    const scratch = path.join(path.dirname(launcher), temp);
+    fs.truncateSync(scratch, 37);
+    expectStatus(await cli(MAIN_CLI, MIGRATE, cwd), 0);
+    assert.equal(fs.existsSync(scratch), false);
+    assert.equal(hash(launcher), json(path.join(cwd, MANIFEST)).runtimeHelpers['bin/gsdd.mjs']);
+  });
+
+  await t.test('a retry preserves consumer edits to a generated destination', async () => {
+    const cwd = path.join(root, 'edit-after-interruption');
+    fs.cpSync(legacySeed, cwd, { recursive: true });
+    expectStatus(await cli(MAIN_CLI, MIGRATE, cwd, renameHook(MANIFEST, 'after')), 73);
+    fs.appendFileSync(path.join(cwd, LAUNCHER), '// consumer edit after interruption\n');
+    const before = snapshot(cwd);
+    const retry = await cli(MAIN_CLI, MIGRATE, cwd);
+    expectStatus(retry, 1);
+    assert.match(retry.output, /Migration output changed after interruption: .work\/bin\/gsdd\.mjs/);
+    assert.deepEqual(snapshot(cwd), before);
+  });
+
+  await t.test('a retry can itself stop during an atomic restore', async () => {
+    const cwd = path.join(root, 'second-interruption');
+    fs.cpSync(legacySeed, cwd, { recursive: true });
+    expectStatus(await cli(MAIN_CLI, MIGRATE, cwd, renameHook(MANIFEST, 'after')), 73);
+    expectStatus(await cli(MAIN_CLI, MIGRATE, cwd, renameHook(LAUNCHER, 'before')), 73);
+    expectStatus(await cli(MAIN_CLI, MIGRATE, cwd), 0);
+    assert.equal(snapshot(path.join(cwd, MARKER)), null);
+    assert.equal(json(path.join(cwd, RECEIPT)).status, 'complete');
+    assert.equal(hash(path.join(cwd, LAUNCHER)), json(path.join(cwd, MANIFEST)).runtimeHelpers['bin/gsdd.mjs']);
     assert.deepEqual(fs.readFileSync(path.join(cwd, '.work', 'consumer.bin')), CANARY);
   });
 });

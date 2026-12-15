@@ -1,8 +1,8 @@
 // manifest.mjs — Generation manifest for template versioning
 
 import { createHash } from 'crypto';
-import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync, unlinkSync } from 'fs';
-import { mkdirSync } from './migration-writes.mjs';
+import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync } from 'fs';
+import { mkdirSync, unlinkSync } from './migration-writes.mjs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'path';
 import { fileURLToPath } from 'url';
 import { writeFileAtomic } from './atomic-write.mjs';
