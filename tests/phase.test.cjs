@@ -13,6 +13,7 @@ const {
   createTempProject: createGsddTempProject,
   loadGsdd,
   runCliAsMain,
+  withEnv,
 } = require('./gsdd.helpers.cjs');
 
 function cleanup(tmpDir) {
@@ -432,6 +433,96 @@ describe('Phase 18 deterministic CLI mechanics', () => {
     assert.strictEqual(result.exitCode, 0, result.output);
     assert.match(fs.readFileSync(roadmapPath, 'utf-8'), /\* \[x\] \*\*Phase 18: Deterministic CLI Mechanics\*\*/);
   });
+
+  test('phase-status preserves a roadmap archive opened after a UTF-8 BOM', async () => {
+    const roadmap = path.join(tmpDir, '.work', 'ROADMAP.md');
+    const content = Buffer.from('\uFEFF<details><summary>v1</summary>\n\n- [x] **Phase 01: Old**\n\n</details>\n');
+    fs.writeFileSync(roadmap, content);
+
+    const result = await runCliAsMain(tmpDir, ['phase-status', '01', 'in_progress', '--no-update-notice']);
+    assert.deepStrictEqual(fs.readFileSync(roadmap), content);
+    assert.strictEqual(result.exitCode, 1, result.output);
+    assert.strictEqual(JSON.parse(result.output).error, 'missing_phase');
+  });
+
+  test('phase-status preserves a roadmap fence opened after a UTF-8 BOM', async () => {
+    const roadmap = path.join(tmpDir, '.work', 'ROADMAP.md');
+    const example = '\uFEFF~~~md\n- [ ] **Phase 01: Example**\n~~~\n\n';
+    fs.writeFileSync(roadmap, example + '- [ ] **Phase 01: Live**\n');
+
+    const result = await runCliAsMain(tmpDir, ['phase-status', '01', 'in_progress', '--no-update-notice']);
+    assert.strictEqual(result.exitCode, 0, result.output);
+    assert.deepStrictEqual(fs.readFileSync(roadmap), Buffer.from(example + '- [-] **Phase 01: Live**\n'));
+    assert.strictEqual(JSON.parse(result.output).changed, true);
+  });
+
+  test('phase-status refuses to edit an archive inside a roadmap list item', async () => {
+    const roadmap = path.join(tmpDir, '.work', 'ROADMAP.md');
+    const content = '- <details><summary>v1</summary>\n\n  - [x] **Phase 01: Old**\n\n  </details>\n\n- [ ] **Phase 02: Live**\n';
+    fs.writeFileSync(roadmap, content);
+
+    const result = await runCliAsMain(tmpDir, ['phase-status', '01', 'in_progress', '--no-update-notice']);
+    assert.strictEqual(fs.readFileSync(roadmap, 'utf8'), content);
+    assert.strictEqual(result.exitCode, 1, result.output);
+    assert.match(result.output, /"error": "missing_phase"/);
+
+    const openArchive = '1. <details><summary>v1</summary>\n\n   - [x] **Phase 01: Old**\n\n';
+    fs.writeFileSync(roadmap, openArchive + '- [ ] **Phase 02: Live**\n');
+    const updated = await runCliAsMain(tmpDir, ['phase-status', '02', 'in_progress', '--no-update-notice']);
+    assert.strictEqual(updated.exitCode, 0, updated.output);
+    assert.strictEqual(fs.readFileSync(roadmap, 'utf8'), openArchive + '- [-] **Phase 02: Live**\n');
+  });
+
+  for (const [label, opener] of [
+    ['a list continuation', '- History\n\n    <details><summary>v1</summary>'],
+    ['a compact nested list', '- - <details><summary>v1</summary>'],
+    ['a wrapped opening tag', '- <details\n  open><summary>v1</summary>'],
+    ['a checked milestone item', '- [x] <details><summary>v1</summary>'],
+  ]) {
+    test('phase-status preserves a roadmap archive opened in ' + label, async () => {
+      const roadmap = path.join(tmpDir, '.work', 'ROADMAP.md');
+      const content = Buffer.from(opener + '\n\n    - [x] **Phase 01: Old**\n\n    </details>\n\n- [ ] **Phase 02: Live**\n');
+      fs.writeFileSync(roadmap, content);
+
+      const result = await runCliAsMain(tmpDir, ['phase-status', '01', 'in_progress', '--no-update-notice']);
+      assert.deepStrictEqual(fs.readFileSync(roadmap), content);
+      assert.strictEqual(result.exitCode, 1, result.output);
+      assert.strictEqual(JSON.parse(result.output).error, 'missing_phase');
+    });
+  }
+
+  test('phase-status edits only the live phase outside a roadmap list-item fence', async () => {
+    const roadmap = path.join(tmpDir, '.work', 'ROADMAP.md');
+    for (const example of [
+      '- ~~~md\n  - [ ] **Phase 01: Example**\n  ~~~\n\n',
+      '1. ```md\n   - [ ] **Phase 01: Example**\n     ```\n\n',
+      '- ~~~md\n  - [ ] **Phase 01: Example**\n\n',
+    ]) {
+      fs.writeFileSync(roadmap, example + '- [ ] **Phase 01: Live**\n');
+
+      const result = await runCliAsMain(tmpDir, ['phase-status', '01', 'in_progress', '--no-update-notice']);
+      assert.strictEqual(result.exitCode, 0, result.output);
+      assert.strictEqual(fs.readFileSync(roadmap, 'utf8'), example + '- [-] **Phase 01: Live**\n');
+      assert.strictEqual(JSON.parse(result.output).changed, true);
+    }
+  });
+
+  for (const [label, example, liveIndent = ''] of [
+    ['a tab-indented example', '- ~~~md\n\t- [ ] **Phase 01: Example**\n  ~~~\n\n'],
+    ['a fence in a list continuation', '- Example\n\n    ~~~md\n    - [ ] **Phase 01: Example**\n  ~~~\n\n'],
+    ['a sibling item fence after an open archive',
+      '- <details><summary>v1</summary>\n\n  - [x] **Phase 01: Old**\n\n- ~~~md\n  - [ ] **Phase 01: Example**\n  ~~~\n\n', '  '],
+  ]) {
+    test('phase-status edits only the live phase with ' + label, async () => {
+      const roadmap = path.join(tmpDir, '.work', 'ROADMAP.md');
+      fs.writeFileSync(roadmap, example + liveIndent + '- [ ] **Phase 01: Live**\n');
+
+      const result = await runCliAsMain(tmpDir, ['phase-status', '01', 'in_progress', '--no-update-notice']);
+      assert.strictEqual(result.exitCode, 0, result.output);
+      assert.deepStrictEqual(fs.readFileSync(roadmap), Buffer.from(example + liveIndent + '- [-] **Phase 01: Live**\n'));
+      assert.strictEqual(JSON.parse(result.output).changed, true);
+    });
+  }
 
   test('phase-status updates overview and matching Phase Details status together', async () => {
     const roadmapPath = path.join(tmpDir, '.work', 'ROADMAP.md');
@@ -1405,6 +1496,46 @@ describe('Phase 29 lifecycle-state helper', () => {
     assert.deepStrictEqual(currentPhase, activePhase);
   });
 
+  test('roadmap readers and phase-status ignore fenced examples and nested archives', async () => {
+    const example = [
+      'Preserve the literal `<details>` tag in prose.',
+      '~~~~md',
+      '<details>',
+      '- [x] **Phase 01: Sample phase**',
+      '### Phase 01: Sample detail',
+      '**Status**: [x]',
+      '~~~~',
+      '<details>',
+      '<details>Older notes</details>',
+      '<details>',
+      '</details>',
+      '- [x] **Phase 01: Archived phase**',
+      '</details>',
+    ];
+    const active = [
+      '- [ ] **Phase 01: Active phase**',
+      '### Phase 01: Active detail',
+      '<details><summary>Background notes</summary>',
+      '**Status**: [x]',
+      '</details>',
+      '**Status**: [ ]',
+      '',
+    ];
+    const roadmap = path.join(tmpDir, '.work', 'ROADMAP.md');
+    writeProjectFile(tmpDir, '.work/ROADMAP.md', [...example, ...active].join('\r\n'));
+
+    const listed = await runCliAsMain(tmpDir, ['find-phase']);
+    assert.strictEqual(listed.exitCode, 0, listed.output);
+    assert.deepStrictEqual(JSON.parse(listed.stdout).phases, [
+      { number: '01', name: 'Active phase', status: 'not_started' },
+    ]);
+    const { evaluateLifecycleState } = await importLifecycleStateModule();
+    assert.deepStrictEqual(evaluateLifecycleState({ planningDir: path.dirname(roadmap) }).phaseStatusAlignment.mismatches, []);
+    const updated = await runCliAsMain(tmpDir, ['phase-status', '01', 'in_progress']);
+    assert.strictEqual(updated.exitCode, 0, updated.output);
+    assert.strictEqual(fs.readFileSync(roadmap, 'utf8'), [...example, ...active.map((line) => line.replace('[ ]', '[-]'))].join('\r\n'));
+  });
+
   test('find-phase includes an indented roadmap entry when choosing the current phase', async () => {
     writeProjectFile(tmpDir, '.work/ROADMAP.md', [
       '# Roadmap',
@@ -1461,14 +1592,16 @@ describe('Phase 04 exact lifecycle identity and closure', () => {
     fs.writeFileSync(path.join(first, '11-PLAN.md'), '# plan\n');
     fs.writeFileSync(path.join(first, '11-SUMMARY.md'), '# summary\n');
 
-    const exact = await runCliAsMain(tmpDir, [
-      'lifecycle-preflight', 'verify', 'phases/11-first', '--plan', 'phases/11-first/11-PLAN.md', '--expects-mutation', 'phase-status',
-    ]);
-    assert.strictEqual(exact.exitCode, 0, exact.output);
-    assert.strictEqual(JSON.parse(exact.output).plan, 'phases/11-first/11-PLAN.md');
+    for (const prefix of ['', '.work/']) {
+      const exact = await runCliAsMain(tmpDir, [
+        'lifecycle-preflight', 'verify', 'phases/11-first', '--plan', `${prefix}phases/11-first/11-PLAN.md`, '--expects-mutation', 'phase-status',
+      ]);
+      assert.strictEqual(exact.exitCode, 0, exact.output);
+      assert.strictEqual(JSON.parse(exact.output).plan, 'phases/11-first/11-PLAN.md');
+    }
 
     const escaped = await runCliAsMain(tmpDir, [
-      'lifecycle-preflight', 'verify', 'phases/11-first', '--plan', 'phases/11-first/../11-second/11-PLAN.md', '--expects-mutation', 'phase-status',
+      'lifecycle-preflight', 'verify', 'phases/11-first', '--plan', '.work/phases/11-first/../11-second/11-PLAN.md', '--expects-mutation', 'phase-status',
     ]);
     assert.strictEqual(escaped.exitCode, 1, escaped.output);
     assert.strictEqual(JSON.parse(escaped.output).reason, 'invalid_plan_selector');
@@ -1736,6 +1869,38 @@ describe('Phase 30 lifecycle-preflight helper', () => {
     const output = buildControlMap({ workspaceRoot: tmpDir });
 
     assert.deepStrictEqual(output.canonical_worktree.ahead_behind, { ahead: 0, behind: 1 });
+  });
+
+  test('control-map reads live Git identity in one call, including an ambiguous branch name', async () => {
+    initPreflightGitWorkspace(tmpDir);
+    git(['tag', 'main'], tmpDir);
+    const expectedBranch = git(['rev-parse', '--abbrev-ref', 'HEAD'], tmpDir);
+    const expectedHead = git(['rev-parse', 'HEAD'], tmpDir);
+    const expectedRoot = git(['rev-parse', '--show-toplevel'], tmpDir).replace(/\\/g, '/');
+    const tracePath = path.join(tmpDir, '.git', 'control-map-trace.jsonl');
+    const { buildControlMap } = await importControlMapModule();
+    const output = await withEnv({ GIT_TRACE2_EVENT: tracePath }, () => buildControlMap({ workspaceRoot: tmpDir }));
+
+    assert.strictEqual(output.canonical_worktree.branch, expectedBranch);
+    assert.strictEqual(output.canonical_worktree.head, expectedHead);
+    assert.strictEqual(output.repo_root_id, expectedRoot);
+    const identityCalls = fs.readFileSync(tracePath, 'utf8').trim().split('\n').map(JSON.parse)
+      .filter((entry) => entry.event === 'start' && entry.argv.includes('rev-parse') && entry.argv.includes('HEAD'));
+    assert.strictEqual(identityCalls.length, 1);
+
+    git(['checkout', '--detach', 'HEAD'], tmpDir);
+    assert.strictEqual(buildControlMap({ workspaceRoot: tmpDir }).canonical_worktree.branch, 'HEAD');
+  });
+
+  test('control-map keeps the Git root when the worktree has an unborn HEAD', async () => {
+    git(['init'], tmpDir);
+    const root = git(['rev-parse', '--show-toplevel'], tmpDir).replace(/\\/g, '/');
+    const { buildControlMap } = await importControlMapModule();
+    const { canonical_worktree: worktree } = buildControlMap({ workspaceRoot: tmpDir });
+    assert.strictEqual(worktree.git_valid, false);
+    assert.strictEqual(worktree.git_top_level, root);
+    assert.strictEqual(worktree.head, null);
+    assert.strictEqual(worktree.branch, null);
   });
 
   test('control-map reports checkpoint and annotation labels from the resolved .work state dir', async () => {

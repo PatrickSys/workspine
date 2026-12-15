@@ -1707,6 +1707,83 @@ describe('next command routing', () => {
     assert.strictEqual(result.next_command, null);
   });
 
+  test('next routes recorded brownfield verification gaps through remediation and back to verify', async () => {
+    await initWork();
+    const change = '.work/brownfield-change/CHANGE.md';
+    const verification = '.work/brownfield-change/VERIFICATION.md';
+    const statePath = path.join(tmpDir, '.work', 'state.json');
+    const transition = (target, ...args) => runJson(['lifecycle-transition', target, '--plan', change, '--json', ...args]);
+    const approve = (ref) => transition('approve', '--authority', 'owner', '--approval-ref', ref);
+    const next = () => runJson(['next', '--json']);
+    const ready = brownfieldChange({ posture: 'ready_for_verification' });
+    writeFile(change, brownfieldChange());
+    await transition('plan', '--authority', 'workflow');
+    await approve('owner-initial');
+    await transition('execute', '--authority', 'workflow');
+    writeFile(change, ready);
+    writeFile(verification, brownfieldVerification('complete'));
+    await transition('verify', '--artifact', verification, '--authority', 'workflow');
+    writeFile(verification, brownfieldVerification('gaps_found').replace('- None.', '- A required check failed.'));
+    await transition('fix_gaps', '--artifact', verification, '--authority', 'workflow');
+
+    const before = fs.readFileSync(statePath);
+    const gaps = await next();
+    assert.strictEqual(gaps.state, 'fix_gaps');
+    assert.strictEqual(gaps.route_kind, 'brownfield_change_fix_gaps');
+    assert.strictEqual(gaps.next_command, null);
+    assert.ok(gaps.artifacts_to_read.includes(verification));
+    assert.deepStrictEqual(fs.readFileSync(statePath), before);
+
+    await transition('plan', '--authority', 'workflow');
+    assert.strictEqual((await next()).state, 'plan');
+    await approve('owner-still-ready');
+    assert.strictEqual((await next()).route_kind, 'brownfield_change_remediation_plan');
+    writeFile(change, brownfieldChange({ nextAction: 'Implement the approved remediation.' }));
+    await transition('plan', '--authority', 'workflow');
+    assert.strictEqual((await next()).state, 'plan');
+    await approve('owner-remediation');
+    assert.strictEqual((await next()).state, 'execute');
+    await transition('execute', '--authority', 'workflow');
+    writeFile(change, ready);
+    writeFile(verification, brownfieldVerification('complete'));
+    await transition('verify', '--artifact', verification, '--authority', 'workflow');
+    assert.strictEqual((await next()).route_kind, 'brownfield_change_verification');
+  });
+
+  for (const [stop, option, message] of [
+    ['ask_user', '--question', 'Retry?'],
+    ['blocked', '--reason', 'Waiting'],
+  ]) {
+    test(`next preserves ${stop} after replanning recorded brownfield gaps`, async () => {
+      await initWork();
+      const change = '.work/brownfield-change/CHANGE.md';
+      const verification = '.work/brownfield-change/VERIFICATION.md';
+      const transition = (target, ...args) => runJson(['lifecycle-transition', target, '--plan', change, '--json', ...args]);
+      const next = () => runJson(['next', '--json']);
+      writeFile(change, brownfieldChange());
+      await transition('plan', '--authority', 'workflow');
+      await transition('approve', '--authority', 'owner', '--approval-ref', 'owner-initial');
+      await transition('execute', '--authority', 'workflow');
+      writeFile(change, brownfieldChange({ posture: 'ready_for_verification' }));
+      writeFile(verification, brownfieldVerification('complete'));
+      await transition('verify', '--artifact', verification, '--authority', 'workflow');
+      writeFile(verification, brownfieldVerification('gaps_found').replace('- None.', '- A required check failed.'));
+      await transition('fix_gaps', '--artifact', verification, '--authority', 'workflow');
+      writeFile(change, brownfieldChange());
+      await transition('plan', '--authority', 'workflow');
+      await runJson(['lifecycle-transition', stop, option, message, '--json']);
+
+      const result = await next();
+      assert.strictEqual(result.state, stop);
+      assert.strictEqual(result.next_command, null);
+      assert.strictEqual(result.requires_user, stop === 'ask_user');
+      if (stop === 'ask_user') assert.strictEqual(result.questions[0].question, message);
+
+      await transition('plan', '--authority', 'workflow');
+      assert.strictEqual((await next()).state, 'plan');
+    });
+  }
+
   test('next does not advertise execution after approved brownfield bytes change', async () => {
     await initWork();
     const changePath = '.work/brownfield-change/CHANGE.md';
@@ -2338,6 +2415,45 @@ describe('next command routing', () => {
     assert.strictEqual(result.exitCode, 0, result.output);
     assert.strictEqual(JSON.parse(result.output).status, 'replayed');
     assert.deepStrictEqual(fs.readFileSync(path.join(tmpDir, '.work', 'state.json')), beforeReplay);
+  });
+
+  test('lifecycle audit reads top-level status outside legacy examples', async () => {
+    await initWork();
+    const plan = '.work/phases/01-transition/01-PLAN.md';
+    const summary = '.work/phases/01-transition/01-SUMMARY.md';
+    const verification = '.work/phases/01-transition/01-VERIFICATION.md';
+    writeFile(plan, '---\nstatus: approved\n---\n# Plan\n');
+    const transition = (target, ...args) => ['lifecycle-transition', target, '--plan', plan, '--json', ...args];
+    await runJson(transition('plan', '--authority', 'workflow'));
+    await runJson(transition('approve', '--authority', 'owner', '--approval-ref', 'owner-review'));
+    await runJson(transition('execute', '--authority', 'workflow'));
+    writeFile(summary, 'status: complete\n');
+    await runJson(transition('verify', '--artifact', summary, '--authority', 'workflow'));
+    const statePath = path.join(tmpDir, '.work', 'state.json');
+    const before = fs.readFileSync(statePath);
+    const audit = transition('audit', '--artifact', verification, '--authority', 'workflow');
+
+    for (const content of [
+      '---\nstatus: failed\nreview:\n  status: passed\n---\n',
+      'status: failed\n\n```yaml\nstatus: passed\n```\n',
+      'status: failed\n\n### Nested result\n  status: passed\n',
+    ]) {
+      writeFile(verification, content);
+      const result = await runCliAsMain(tmpDir, audit);
+      assert.strictEqual(result.exitCode, 1, result.output);
+      assert.strictEqual(JSON.parse(result.output).error_code, 'verification_not_passed');
+      assert.deepStrictEqual(fs.readFileSync(statePath), before);
+    }
+
+    for (const content of [
+      'status: passed\n',
+      '\uFEFFstatus: passed\n',
+      '\uFEFF---\r\nstatus: passed\r\n---\r\nstatus: failed\r\n',
+    ]) {
+      writeFile(verification, content);
+      assert.strictEqual((await runJson(audit)).state.current_state, 'audit');
+      assert.strictEqual(fs.readFileSync(path.join(tmpDir, verification), 'utf8'), content);
+    }
   });
 
   test('approved PLAN transitions execute before implementation and verify only after complete SUMMARY', async () => {

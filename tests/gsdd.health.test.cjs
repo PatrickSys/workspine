@@ -89,6 +89,7 @@ function writeAlignedTruthFixtures() {
 | W10 | WARN | x |
 | W11 | WARN | x |
 | W13 | WARN | x |
+| W14 | WARN | x |
 | I1 | INFO | x |
 | I2 | INFO | x |
 | I3 | INFO | x |
@@ -803,6 +804,35 @@ describe('Health — WARN: ROADMAP references nonexistent phase', () => {
     assert.match(warning.message, /no current PLAN or SUMMARY/);
     assert.ok(!json.warnings.some((entry) => entry.id === 'W5'), 'historical PLAN must not be stale current work');
   });
+
+  test('archived and hidden phase directories do not supply current plan authority', async () => {
+    await initWorkspace();
+    writeFile('.work/ROADMAP.md', '- [-] **Phase 2: API**\n');
+    writeFile('.work/phases/_archive/02-api/02-PLAN.md', '# Archived plan\n');
+    writeFile('.work/phases/02-api/.examples/02-PLAN.md', '# Example plan\n');
+
+    const result = await runCliAsMain(tmpDir, ['health', '--json']);
+    const { warnings } = JSON.parse(result.stdout);
+    assert.ok(warnings.some(({ id }) => id === 'W4'), result.stdout);
+    assert.ok(!warnings.some(({ id }) => id === 'W5'), result.stdout);
+  });
+});
+
+test('health reports W14 for unsupported phase listings but accepts a completed milestone archive', async () => {
+  await initWorkspace();
+  for (const [content, expected] of [
+    [null, false],
+    [' \n', false],
+    ['- [ ] **Phase 1: Foundation**\n', false],
+    ['# Roadmap\n\n## Phases\n\n<details>\n<summary>v1 completed</summary>\n\n- [x] **Phase 1: Foundation**\n\n</details>\n', false],
+    ['| Phase | Status |\n| --- | --- |\n| 1 | Pending |\n', true],
+    ['- [ ] Phase 1: Foundation\n', true],
+  ]) {
+    if (content !== null) writeFile('.work/ROADMAP.md', content);
+    const result = await runCliAsMain(tmpDir, ['health', '--json']);
+    const { warnings } = JSON.parse(result.stdout);
+    assert.strictEqual(warnings.some(({ id }) => id === 'W14'), expected, result.stdout);
+  }
 });
 
 describe('Health — WARN: phase with PLAN but no SUMMARY', () => {

@@ -299,6 +299,29 @@ function findDirtyWriteSetOverlaps(writeEntries, dirtyEntries) {
   return overlaps;
 }
 
+function readGitWorktreeIdentity(cwd) {
+  // Read live identity from this directory. The worktree listing can retain a
+  // stale HEAD or disagree with the actual root when core.worktree is set.
+  const identity = runGit(cwd, ['rev-parse', '--show-toplevel', 'HEAD', '--abbrev-ref', 'HEAD']);
+  const lines = identity.stdout.split('\n');
+  const branch = lines.pop()?.trimEnd();
+  const head = lines.pop()?.trimEnd();
+  const topLevel = lines.join('\n').trimEnd();
+  if (identity.ok && branch && /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(head) && topLevel) {
+    return { branch, head, topLevel };
+  }
+
+  // An unborn or bare checkout can still answer some of the queries.
+  const branchResult = runGit(cwd, ['rev-parse', '--abbrev-ref', 'HEAD']);
+  const headResult = runGit(cwd, ['rev-parse', 'HEAD']);
+  const topLevelResult = runGit(cwd, ['rev-parse', '--show-toplevel']);
+  return {
+    branch: branchResult.ok ? branchResult.stdout : null,
+    head: headResult.ok ? headResult.stdout : null,
+    topLevel: topLevelResult.ok ? topLevelResult.stdout : null,
+  };
+}
+
 function readGitWorktree(pathValue, workspaceRoot, { includeIgnoredPaths = false, includeIgnoredCount = false } = {}) {
   const status = runGit(pathValue, [
     'status',
@@ -308,9 +331,7 @@ function readGitWorktree(pathValue, workspaceRoot, { includeIgnoredPaths = false
     ...(includeIgnoredPaths ? ['--ignored'] : []),
     '--untracked-files=all',
   ]);
-  const branch = runGit(pathValue, ['rev-parse', '--abbrev-ref', 'HEAD']);
-  const head = runGit(pathValue, ['rev-parse', 'HEAD']);
-  const gitTopLevel = runGit(pathValue, ['rev-parse', '--show-toplevel']);
+  const { branch, head, topLevel } = readGitWorktreeIdentity(pathValue);
   const buckets = status.ok ? parseStatusBuckets(status.stdout) : parseStatusBuckets('');
   const nonBootstrapCounts = nonBootstrapDirtyCountsFromStatusBuckets(buckets);
   const ignoredCountResult = includeIgnoredCount && !includeIgnoredPaths ? runIgnoredCount(pathValue) : null;
@@ -326,10 +347,10 @@ function readGitWorktree(pathValue, workspaceRoot, { includeIgnoredPaths = false
     path: normalizeSlashes(resolve(pathValue)),
     path_relative: workspacePathLabel(workspaceRoot, pathValue),
     path_inside_workspace: isInsideOrSame(workspaceRoot, pathValue),
-    git_valid: status.ok && branch.ok && head.ok,
-    branch: branch.ok ? branch.stdout : null,
-    head: head.ok ? head.stdout : null,
-    git_top_level: gitTopLevel.ok ? normalizeSlashes(resolve(gitTopLevel.stdout)) : null,
+    git_valid: status.ok && branch !== null && head !== null,
+    branch,
+    head,
+    git_top_level: topLevel === null ? null : normalizeSlashes(resolve(topLevel)),
     dirty: {
       tracked: capBucket(buckets.tracked),
       untracked: capBucket(buckets.untracked),

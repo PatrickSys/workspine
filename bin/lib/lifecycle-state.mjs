@@ -8,8 +8,7 @@ const PHASE_DETAIL_HEADING_RE = /^(#{3,})\s+Phase\s+(\d+(?:\.\d+)*[a-z]?)(?::|$)
 const PHASE_DETAIL_STATUS_RE = /^\s*\*\*Status\*\*:\s*\[([ x-])\]/i;
 const ACTIVE_MILESTONE_HEADING_RE = /^#{2,3}\s+(v[^\s]+)\s+(.+)$/im;
 const MILESTONE_LEDGER_HEADING_RE = /^##\s+(?:(✅)\s+)?(v[^\s]+)\s*(?:—|-)?\s*(.*)$/i;
-const DETAILS_OPEN_RE = /<details\b/i;
-const DETAILS_CLOSE_RE = /<\/details>/i;
+const DETAILS_TAG_RE = /^(?:\[[ xX-]\][ \t]+)?<\/?details(?:\s|>|$)/i;
 
 export function evaluateLifecycleState({ planningDir, provenance = null } = {}) {
   if (!planningDir) {
@@ -105,22 +104,10 @@ function evaluateRoadmapPhaseStatusAlignment(roadmap) {
 
   const overview = new Map();
   const details = new Map();
-  const lines = normalizeContent(roadmap).split('\n');
-  let inDetails = false;
   let currentDetailPhase = null;
 
-  for (const line of lines) {
-    if (DETAILS_OPEN_RE.test(line) && !DETAILS_CLOSE_RE.test(line)) {
-      inDetails = true;
-      currentDetailPhase = null;
-      continue;
-    }
-    if (DETAILS_CLOSE_RE.test(line)) {
-      inDetails = false;
-      currentDetailPhase = null;
-      continue;
-    }
-    if (inDetails) continue;
+  for (const { line, archived } of scanRoadmapLines(roadmap)) {
+    if (archived) continue;
 
     const phaseMatch = line.match(PHASE_LINE_RE);
     if (phaseMatch) {
@@ -208,19 +195,91 @@ function normalizePhaseStatus(marker) {
   return 'not_started';
 }
 
-export function* activeRoadmapLines(roadmap) {
-  let inDetails = false;
+function markdownColumn(whitespace, column = 0) {
+  for (const char of whitespace) {
+    column += char === '\t' ? 4 - (column % 4) : 1;
+  }
+  return column;
+}
 
-  for (const line of normalizeContent(roadmap).split('\n')) {
-    if (DETAILS_OPEN_RE.test(line) && !DETAILS_CLOSE_RE.test(line)) {
-      inDetails = true;
-      continue;
+function readListBlock(text, indent, listIndents) {
+  let block = text;
+  let column = indent;
+  if (block) {
+    // Blank lines can separate blocks inside the same list item.
+    while (indent < (listIndents.at(-1) ?? 0)) listIndents.pop();
+    while (column - (listIndents.at(-1) ?? 0) <= 3) {
+      const item = block.match(/^([-+*]|\d{1,9}[.)])([ \t]+)(?=\S)/);
+      if (!item) break;
+      const markerEnd = column + item[1].length;
+      const contentColumn = markdownColumn(item[2], markerEnd);
+      if (contentColumn - markerEnd > 4) break;
+      listIndents.push(contentColumn);
+      column = contentColumn;
+      block = block.slice(item[0].length);
     }
-    if (DETAILS_CLOSE_RE.test(line)) {
-      inDetails = false;
-      continue;
+  }
+  const listIndent = listIndents.at(-1) ?? 0;
+  return { block, blockIndent: column - listIndent, listIndent };
+}
+
+function* scanMarkdownLines(content) {
+  const listIndents = [];
+  let fence = null;
+  for (const [index, line] of normalizeContent(content).split('\n').entries()) {
+    const source = index === 0 ? line.replace(/^\uFEFF/, '') : line;
+    const leading = source.match(/^[ \t]*/)[0];
+    const indent = markdownColumn(leading);
+    const text = source.slice(leading.length);
+    // Rescan a dedented line in the outer list context after its fence ends.
+    if (fence && text && indent < fence.indent) fence = null;
+    const { block, blockIndent, listIndent } = fence
+      ? { block: text, blockIndent: indent - fence.indent, listIndent: fence.indent }
+      : readListBlock(text, indent, listIndents);
+    const marker = blockIndent <= 3 ? block.match(/^(`{3,}|~{3,})(.*)$/) : null;
+    const wasFenced = fence !== null;
+    if (fence) {
+      if (marker && marker[1][0] === fence.marker[0] && marker[1].length >= fence.marker.length && !marker[2].trim()) {
+        fence = null;
+      }
+    } else if (marker && (marker[1][0] !== '`' || !marker[2].includes('`'))) {
+      fence = { marker: marker[1], indent: listIndent };
     }
-    if (!inDetails) yield line;
+    yield { line, index, indent, block, blockIndent, listIndent, fenced: wasFenced || fence !== null };
+  }
+}
+
+// Yield a placeholder for fenced lines so callers can retain source line numbers.
+export function* markdownLinesOutsideFences(content) {
+  for (const { line, fenced } of scanMarkdownLines(content)) {
+    yield fenced ? null : line;
+  }
+}
+
+export function* scanRoadmapLines(roadmap) {
+  const archiveIndents = [];
+  for (const { line, index, indent, block, blockIndent, listIndent, fenced } of scanMarkdownLines(roadmap)) {
+    if (block) {
+      while (indent < (archiveIndents.at(-1) || 0)) archiveIndents.pop();
+    }
+    if (fenced) continue;
+    // Recognize an opening tag as soon as its name is visible, including
+    // when an editor wraps the HTML attributes onto a continuation line.
+    const tags = blockIndent <= 3 && DETAILS_TAG_RE.test(block)
+      ? block.match(/<\/?details(?=\s|>|$)/gi) ?? []
+      : [];
+    const archived = archiveIndents.length > 0 || tags.length > 0;
+    for (const tag of tags) {
+      if (tag.startsWith('</')) archiveIndents.pop();
+      else archiveIndents.push(listIndent || archiveIndents.at(-1) || 0);
+    }
+    yield { line, index, archived };
+  }
+}
+
+export function* activeRoadmapLines(roadmap) {
+  for (const { line, archived } of scanRoadmapLines(roadmap)) {
+    if (!archived) yield line;
   }
 }
 
@@ -407,7 +466,7 @@ function collectPhaseArtifacts(phasesDir) {
         if (artifact) artifacts.push(artifact);
         continue;
       }
-      if (entry.isDirectory() && isContainedRealPath(phasesRoot, entryPath)) {
+      if (entry.isDirectory() && !isPhaseRetentionDirectory(entry.name) && isContainedRealPath(phasesRoot, entryPath)) {
         walk(entryPath, artifactDirectory ? `${artifactDirectory}/${entry.name}` : entry.name);
       }
     }
@@ -415,6 +474,10 @@ function collectPhaseArtifacts(phasesDir) {
 
   walk(phasesDir, '');
   return artifacts.sort(compareArtifactPaths);
+}
+
+function isPhaseRetentionDirectory(name) {
+  return name.startsWith('_') || name.startsWith('.');
 }
 
 function isWithinRoot(root, candidate) {
@@ -604,7 +667,7 @@ export function resolveStandardPhaseSelection({ lifecycle, selector } = {}) {
 /** Select one current standard plan by its emitted state-relative path. */
 export function resolveStandardPlanSelection({ lifecycle, planPath, phaseSelection = null } = {}) {
   if (!lifecycle) throw new Error('lifecycle is required');
-  const rawPath = String(planPath || '').trim().replace(/\\/g, '/');
+  const rawPath = String(planPath || '').trim().replace(/\\/g, '/').replace(/^\.work\//, '');
   if (!rawPath || rawPath.startsWith('/') || rawPath.includes('..') || !rawPath.startsWith('phases/')) {
     return { status: 'invalid', reason: 'invalid_plan_selector' };
   }
@@ -895,7 +958,7 @@ export function collectNativePhaseArtifacts({ workspaceRoot, phasesDir } = {}) {
     for (const entry of entries) {
       const entryPath = join(dir, entry.name);
       if (entry.isDirectory()) {
-        visit(entryPath);
+        if (!isPhaseRetentionDirectory(entry.name)) visit(entryPath);
         continue;
       }
       if (!entry.isFile() || !entry.name.toLowerCase().endsWith('.md')) continue;

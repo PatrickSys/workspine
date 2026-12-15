@@ -4,6 +4,30 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { cleanup, createTempProject, readJson, runCliAsMain, setNonInteractiveStdin, withEnv } = require('./gsdd.helpers.cjs');
 
+test('health ignores unselected runtime directories in a portable install', async (t) => {
+  const project = createTempProject();
+  const home = createTempProject();
+  t.after(() => { cleanup(project); cleanup(home); });
+  await withEnv({ GSDD_TEST_HOME: home, WORKSPINE_UPDATE_AWARENESS: '0' }, async () => {
+    const setup = await runCliAsMain(project, ['setup', '--yes']);
+    assert.equal(setup.exitCode, 0, setup.output);
+    const manifestPath = path.join(project, '.work', 'generation-manifest.json');
+    const manifest = readJson(manifestPath);
+    assert.deepEqual(manifest.adapterSelection, []);
+    for (const dir of ['.claude', '.opencode', '.codex']) fs.mkdirSync(path.join(project, dir));
+
+    const health = await runCliAsMain(project, ['health', '--json']);
+    assert.equal(health.exitCode, 0, health.output);
+    assert.ok(!JSON.parse(health.stdout).warnings.some(({ id }) => id === 'W11'), health.stdout);
+
+    delete manifest.adapterSelection;
+    fs.writeFileSync(manifestPath, JSON.stringify(manifest));
+    const legacy = await runCliAsMain(project, ['health', '--json']);
+    assert.equal(legacy.exitCode, 0, legacy.output);
+    assert.ok(JSON.parse(legacy.stdout).warnings.some(({ id }) => id === 'W11'), legacy.stdout);
+  });
+});
+
 test('update repairs a portable install after an unrelated Codex directory appears', async () => {
   const project = createTempProject();
   const home = createTempProject();

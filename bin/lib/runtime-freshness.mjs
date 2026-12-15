@@ -514,6 +514,8 @@ export function evaluateRuntimeFreshness({ cwd = process.cwd(), workflows = [] }
   }
   const groups = collectExpectedRuntimeSurfaceGroups({ cwd, workflows }).map((group) => {
     const selectionManifest = ownershipManifest ?? manifest;
+    const nativeRuntime = ['claude', 'opencode', 'codex'].includes(group.runtime);
+    const explicitSelection = nativeRuntime && Array.isArray(selectionManifest?.adapterSelection);
     const manifestSelected = group.runtime !== 'workspace-helper' && (
       group.entries.some((entry) => localTargetOwned(
         selectionManifest,
@@ -521,13 +523,11 @@ export function evaluateRuntimeFreshness({ cwd = process.cwd(), workflows = [] }
         group.runtime,
         entry.relativePath,
       ))
-      || (['claude', 'opencode', 'codex'].includes(group.runtime)
-        && Array.isArray(selectionManifest?.adapterSelection)
-        && selectionManifest.adapterSelection.includes(group.runtime))
+      || (explicitSelection && selectionManifest.adapterSelection.includes(group.runtime))
     );
     const installed = group.runtime === 'workspace-helper'
-      ? existsSync(resolveStateDir(cwd).dir)
-      : existsSync(join(cwd, group.root)) || manifestSelected;
+      ? existsSync(state.dir)
+      : manifestSelected || (!explicitSelection && existsSync(join(cwd, group.root)));
     const comparisons = installed
       ? group.entries.map((entry) => compareGeneratedFile({
         cwd,
