@@ -551,6 +551,20 @@ export function createCmdInit(ctx) {
       }
       helperPlan = preflightPlanningCliHelpersReadOnly(initCtx, { checkWriteAccess: true });
       adapterPlan.changes.push(...helperPlan.changes);
+      if (briefPlan && !briefPlan.skip) {
+        if (!readSelectedConfig({ planningDir, isAuto, preselectedConfig: interactiveSession.config }).commitDocs) {
+          const briefPath = `${stateDirName}/PROJECT_BRIEF.md`;
+          const isUnignored = () => spawnSync('git', ['check-ignore', '--quiet', '--no-index', '--', briefPath], {
+            cwd: initCtx.cwd, windowsHide: true,
+          }).status === 1;
+          if (isUnignored()) {
+            ensureGitignoreEntry(initCtx.cwd, `${stateDirName}/`, `  - ensured ${stateDirName}/ is gitignored`, { append: true });
+          }
+          if (isUnignored()) {
+            throw new Error(`Refusing --brief: Git does not ignore ${briefPath}. Repair the ignore rules before importing a local brief.`);
+          }
+        }
+      }
       recordHistoricalMigrationCompletion(planningDir, recovery);
       clearStaleMigrationRecord(state, recovery);
       applyAdapterRecovery(adapterPlan);
@@ -592,15 +606,6 @@ export function createCmdInit(ctx) {
     if (briefPlan?.skip) {
       console.log(`  - project brief is already ${stateDirName}/PROJECT_BRIEF.md (${briefPlan.skip}; not copied)`);
     } else if (briefPlan) {
-      if (!selectedConfig.commitDocs) {
-        const briefPath = `${stateDirName}/PROJECT_BRIEF.md`;
-        const ignored = spawnSync('git', ['check-ignore', '--quiet', '--no-index', '--', briefPath], {
-          cwd: initCtx.cwd, windowsHide: true,
-        });
-        if (ignored.status === 1) {
-          throw new Error(`Refusing --brief: Git does not ignore ${briefPath}. Repair the ignore rules before importing a local brief.`);
-        }
-      }
       if (briefPlan.backup) {
         if (fileHash(briefPlan.destination) !== briefPlan.currentHash) throw new Error('Project brief changed since preflight.');
         console.log(`  - saved previous brief to ${briefPlan.backup.recovery.relativeBytes}`);
@@ -1507,7 +1512,7 @@ function assertSafeGitignoreTarget(cwd) {
   }
 }
 
-function ensureGitignoreEntry(cwd, entry, message) {
+function ensureGitignoreEntry(cwd, entry, message, { append = false } = {}) {
   // Revalidate immediately before every write. The earlier init preflight is
   // intentionally not trusted across the mutation boundary.
   assertSafeGitignoreTarget(cwd);
@@ -1515,7 +1520,7 @@ function ensureGitignoreEntry(cwd, entry, message) {
   const hasGitignore = existsSync(gitignorePath);
   const current = hasGitignore ? readFileSync(gitignorePath, 'utf-8') : '';
   const lastLiteral = current.split(/\r?\n/).findLast((line) => [entry, `!${entry}`, `!/${entry}`].includes(line));
-  if (lastLiteral !== entry) {
+  if (append || lastLiteral !== entry) {
     const eol = current.includes('\r\n') ? '\r\n' : '\n';
     const separator = current && !current.endsWith('\n') ? eol : '';
     writeFileSync(gitignorePath, `${separator}${entry}${eol}`, { flag: 'a' });
