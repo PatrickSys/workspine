@@ -542,6 +542,9 @@ export function createCmdInit(ctx) {
         stateDirName,
       });
       if (!existed) preflightFreshWrites(initCtx, initAdapterTargets, interactiveSession.config);
+      else if (initAdapterTargets.length) {
+        requireWriteAccess(planningDir, `${stateDirName}/generation-manifest.json`, constants.W_OK | constants.X_OK);
+      }
       if (briefSource) {
         briefPlan = planBriefImport(initCtx, briefSource, isMigration);
         if (briefPlan.backup) adapterPlan.changes.push(briefPlan.backup);
@@ -589,6 +592,15 @@ export function createCmdInit(ctx) {
     if (briefPlan?.skip) {
       console.log(`  - project brief is already ${stateDirName}/PROJECT_BRIEF.md (${briefPlan.skip}; not copied)`);
     } else if (briefPlan) {
+      if (!selectedConfig.commitDocs) {
+        const briefPath = `${stateDirName}/PROJECT_BRIEF.md`;
+        const ignored = spawnSync('git', ['check-ignore', '--quiet', '--no-index', '--', briefPath], {
+          cwd: initCtx.cwd, windowsHide: true,
+        });
+        if (ignored.status === 1) {
+          throw new Error(`Refusing --brief: Git does not ignore ${briefPath}. Repair the ignore rules before importing a local brief.`);
+        }
+      }
       if (briefPlan.backup) {
         if (fileHash(briefPlan.destination) !== briefPlan.currentHash) throw new Error('Project brief changed since preflight.');
         console.log(`  - saved previous brief to ${briefPlan.backup.recovery.relativeBytes}`);
@@ -1502,7 +1514,8 @@ function ensureGitignoreEntry(cwd, entry, message) {
   const gitignorePath = join(cwd, '.gitignore');
   const hasGitignore = existsSync(gitignorePath);
   const current = hasGitignore ? readFileSync(gitignorePath, 'utf-8') : '';
-  if (!current.split(/\r?\n/).includes(entry)) {
+  const lastLiteral = current.split(/\r?\n/).findLast((line) => [entry, `!${entry}`, `!/${entry}`].includes(line));
+  if (lastLiteral !== entry) {
     const eol = current.includes('\r\n') ? '\r\n' : '\n';
     const separator = current && !current.endsWith('\n') ? eol : '';
     writeFileSync(gitignorePath, `${separator}${entry}${eol}`, { flag: 'a' });
