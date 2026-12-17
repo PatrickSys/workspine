@@ -542,7 +542,7 @@ export function evaluateRuntimeFreshness({ cwd = process.cwd(), workflows = [] }
     // An unselected runtime directory is ignored unless it contains a real generated target
     // that would collide with Workspine output.
     const hasExistingTarget = explicitlyUnselected && nativeRuntime
-      && group.entries.some((entry) => existsSync(join(cwd, entry.relativePath)));
+      && group.entries.some((entry) => lstatSync(join(cwd, entry.relativePath), { throwIfNoEntry: false }) !== undefined);
     const installed = group.runtime === 'workspace-helper'
       ? existsSync(state.dir)
       : manifestSelected || hasExistingTarget
