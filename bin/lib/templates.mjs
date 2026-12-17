@@ -4,6 +4,7 @@ import { createHash } from 'crypto';
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync } from 'fs';
 import { mkdirSync, unlinkSync } from './migration-writes.mjs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'path';
+import { generatedFileHash } from './generated-text.mjs';
 import { fileHash, readManifest } from './manifest.mjs';
 import { writeFileAtomic } from './atomic-write.mjs';
 import { localizeStateDirReferences } from './rendering.mjs';
@@ -250,8 +251,9 @@ export function planTemplateRefresh({ planningDir, distilledDir, agentsDir, stat
       continue;
     }
     const currentHash = fileHash(entry.absolutePath);
-    if (currentHash === entry.newHash) continue;
-    changes.push({ ...entry, action: 'replace', oldHash: currentHash, originalBytes: currentHash === oldHash ? null : readFileSync(entry.absolutePath), managedHash: oldHash });
+    if (generatedFileHash(entry.absolutePath, entry.newHash, currentHash) === entry.newHash) continue;
+    const unedited = generatedFileHash(entry.absolutePath, oldHash, currentHash) === oldHash;
+    changes.push({ ...entry, action: 'replace', oldHash: currentHash, originalBytes: unedited ? null : readFileSync(entry.absolutePath), managedHash: oldHash });
   }
 
   for (const [targetPath, expectedHash] of existingOwnership ?? []) {

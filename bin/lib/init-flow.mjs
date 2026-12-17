@@ -1,5 +1,8 @@
-import { existsSync, lstatSync, readFileSync, realpathSync, readdirSync, statSync } from 'fs';
+import { accessSync, constants, existsSync, lstatSync, readFileSync, realpathSync, readdirSync, statSync } from 'fs';
+import { spawnSync } from 'child_process';
+import { createHash } from 'crypto';
 import { dirname, join, isAbsolute, relative, resolve, sep } from 'path';
+import { generatedFileHash, generatedTextMatches, writeGeneratedText } from './generated-text.mjs';
 import { writeFileAtomic } from './atomic-write.mjs';
 import { chmodSync, cpSync, createMigrationWriteJournal, listMigrationRecoveryDirectories, migrationRecoveryListingError, mkdirSync, reportMigrationOriginals, syncMigrationDirectory, unlinkSync, writeFileSync } from './migration-writes.mjs';
 import {
@@ -19,6 +22,7 @@ import {
   buildManifest,
   fileHash,
   planAdapterGeneration,
+  planFileRecovery,
   readManifest,
   writeManifest,
 } from './manifest.mjs';
@@ -57,6 +61,8 @@ import {
   resolveGlobalInstallRoots,
 } from './global-install.mjs';
 import { evaluateGlobalRuntimeFreshness } from './runtime-freshness.mjs';
+
+export const MISSING_CONFIG_REPAIR = 'Restore config.json from backup or run `npx -y workspine init` to recreate it with new settings.';
 
 function printRepoUpdateBoundary(ctx, { failed = false } = {}) {
   console.log(failed
@@ -145,6 +151,30 @@ function preflightInitState(ctx, { isAuto, preselectedConfig = null }) {
   const selectedConfig = readSelectedConfig({ planningDir, isAuto, preselectedConfig });
   preflightCommitDocsOwnership(ctx.cwd, stateDirName, selectedConfig);
   return templatePlan;
+}
+
+function planBriefImport({ cwd, planningDir, stateDirName }, source, isMigration) {
+  const relativePath = `${stateDirName}/PROJECT_BRIEF.md`;
+  const destination = join(planningDir, 'PROJECT_BRIEF.md');
+  const stat = lstatSync(destination, { throwIfNoEntry: false });
+  if (!stat) return { destination };
+  // cpSync preserves a source symlink. Allow a repeat only as a no-op when
+  // it still resolves to the same file. Never write through a linked brief.
+  if (existsSync(destination) && isSameFile(source, destination)) return { skip: 'same file' };
+  if (!stat.isFile()) throw new Error(`Refusing --brief: ${relativePath} must be a regular file.`);
+  const currentHash = fileHash(destination);
+  const sourceHash = fileHash(source);
+  if (currentHash === sourceHash) return { skip: 'identical contents' };
+  if (!isMigration) {
+    throw new Error(`Refusing to overwrite ${relativePath}. Omit --brief to keep your edits or move the file aside before importing.`);
+  }
+
+  // A legacy import can replace the moved brief. Its rollback journal is
+  // temporary, so retain a verified original even when migration succeeds.
+  const backup = planFileRecovery({
+    workspaceRoot: cwd, planningDir, stateDirName, relativePath, absolutePath: destination, currentHash, sourceHash,
+  });
+  return { destination, backup, currentHash };
 }
 
 function validateMigrationDestinations({ cwd, planningDir, briefSource }) {
@@ -372,6 +402,20 @@ export function createCmdInit(ctx) {
       }
     }
     const promptApi = ctx.initPromptApi || createInitPromptApi();
+    const resolveSession = async (planningDir) => {
+      const session = await resolveInteractiveInitSession({ ctx: initCtx, promptApi, parsedTools, isAuto });
+      if (session.config || isAuto || !process.stdin.isTTY || existsSync(join(planningDir, 'config.json'))) {
+        return session;
+      }
+
+      // Explicit --tools skips the wizard. Get the tracking choice before
+      // preflight or a legacy move can act on the defaults.
+      const config = typeof promptApi.promptForConfig === 'function'
+        ? await promptApi.promptForConfig(initCtx.cwd)
+        : buildDefaultConfig({ autoAdvance: false });
+      if (!config) throw new Error('Initialization cancelled');
+      return { ...session, config };
+    };
     let interactiveSession;
     let migrationWrites;
     let migration;
@@ -386,12 +430,7 @@ export function createCmdInit(ctx) {
         process.exitCode = 1;
         return;
       }
-      interactiveSession = await resolveInteractiveInitSession({
-        ctx: initCtx,
-        promptApi,
-        parsedTools,
-        isAuto,
-      });
+      interactiveSession = await resolveSession(state.legacyDir);
       try {
         // Validate the existing bytes before moving them. Keep stateDirName at
         // .work so generated content and tracking policy use the destination.
@@ -447,14 +486,9 @@ export function createCmdInit(ctx) {
           throw new Error(`Migration did not establish an active .work/ root${gate.message ? `: ${gate.message}` : '.'}`);
         }
       }
-      interactiveSession ??= await resolveInteractiveInitSession({
-        ctx: initCtx,
-        promptApi,
-        parsedTools,
-        isAuto,
-      });
+      interactiveSession ??= await resolveSession(initCtx.planningDir);
       const initialize = () => initializeWorkspace(initCtx, {
-        interactiveSession, isAuto, promptApi, briefSource, isMigration: Boolean(migration), state, recovery,
+        interactiveSession, isAuto, briefSource, isMigration: Boolean(migration), state, recovery,
       });
       const selectedConfig = await (migration ? migrationWrites.run(initialize) : initialize());
       migrationWrites?.syncWrittenFiles();
@@ -507,7 +541,7 @@ export function createCmdInit(ctx) {
     }
   };
 
-  async function initializeWorkspace(initCtx, { interactiveSession, isAuto, promptApi, briefSource, isMigration, state, recovery }) {
+  function initializeWorkspace(initCtx, { interactiveSession, isAuto, briefSource, isMigration, state, recovery }) {
     const { planningDir, stateDirName } = initCtx;
 
     const existed = existsSync(planningDir);
@@ -531,6 +565,8 @@ export function createCmdInit(ctx) {
       interactiveSession.adapterTargets,
     );
     let adapterPlan;
+    let helperPlan;
+    let briefPlan;
     try {
       adapterPlan = planAdapterGeneration({
         cwd: initCtx.cwd,
@@ -539,7 +575,30 @@ export function createCmdInit(ctx) {
         manifest: readManifest(planningDir),
         stateDirName,
       });
-      preflightPlanningCliHelpersReadOnly(initCtx);
+      if (!existed) preflightFreshWrites(initCtx, initAdapterTargets, interactiveSession.config);
+      else if (initAdapterTargets.length) {
+        requireWriteAccess(planningDir, `${stateDirName}/generation-manifest.json`, constants.W_OK | constants.X_OK);
+      }
+      if (briefSource) {
+        briefPlan = planBriefImport(initCtx, briefSource, isMigration);
+        if (briefPlan.backup) adapterPlan.changes.push(briefPlan.backup);
+      }
+      helperPlan = preflightPlanningCliHelpersReadOnly(initCtx, { checkWriteAccess: true });
+      adapterPlan.changes.push(...helperPlan.changes);
+      if (briefPlan && !briefPlan.skip) {
+        if (!readSelectedConfig({ planningDir, isAuto, preselectedConfig: interactiveSession.config }).commitDocs) {
+          const briefPath = `${stateDirName}/PROJECT_BRIEF.md`;
+          const isUnignored = () => spawnSync('git', ['check-ignore', '--quiet', '--no-index', '--', briefPath], {
+            cwd: initCtx.cwd, windowsHide: true,
+          }).status === 1;
+          if (isUnignored()) {
+            ensureGitignoreEntry(initCtx.cwd, `${stateDirName}/`, `  - ensured ${stateDirName}/ is gitignored`, { append: true });
+          }
+          if (isUnignored()) {
+            throw new Error(`Refusing --brief: Git does not ignore ${briefPath}. Repair the ignore rules before importing a local brief.`);
+          }
+        }
+      }
       recordHistoricalMigrationCompletion(planningDir, recovery);
       clearStaleMigrationRecord(state, recovery);
       applyAdapterRecovery(adapterPlan);
@@ -559,40 +618,38 @@ export function createCmdInit(ctx) {
 
     installProjectTemplates(initCtx);
     if (templatePlan) applyTemplateRefresh(templatePlan);
-    await ensureConfig({
+    ensureConfig({
       cwd: initCtx.cwd,
       planningDir,
       isAuto,
-      promptApi,
       preselectedConfig: interactiveSession.config,
       stateDirName,
     });
-    // The --tools interactive path may prompt for config inside ensureConfig,
-    // after the earlier read-only preflight snapshot. Re-read the persisted
-    // config so tracking behavior and the final summary describe the bytes that
-    // were actually selected/written, including compatibility-medium partials.
+    // Apply the same defaults to persisted partial configs as preflight does.
     const selectedConfig = readSelectedConfig({ planningDir, isAuto, preselectedConfig: null });
     if (!selectedConfig.commitDocs) {
       ensureGitignoreEntry(initCtx.cwd, `${stateDirName}/`, `  - ensured ${stateDirName}/ is gitignored`);
     }
     ensureGitignoreEntry(initCtx.cwd, `${stateDirName}/.local/`, `  - ensured ${stateDirName}/.local/ is gitignored`);
+    if (!existed) {
+      // Keep shebangs runnable even when Git checks out other text as CRLF.
+      const attributes = ['gsdd', 'gsdd.mjs', 'gsdd.ps1'].map((name) => `/bin/${name} text eol=lf\n`);
+      writeFileSync(join(planningDir, '.gitattributes'), attributes.join(''), { flag: 'wx' });
+    }
 
-    if (briefSource) {
-      const destination = join(planningDir, 'PROJECT_BRIEF.md');
-      // Migration's same-parent rename preserves the brief's device and inode.
-      if (existsSync(destination) && isSameFile(briefSource, destination)) {
-        console.log(`  - project brief is already ${stateDirName}/PROJECT_BRIEF.md (same file; not copied)`);
-      } else {
-        cpSync(briefSource, destination);
-        console.log(`  - copied project brief to ${stateDirName}/PROJECT_BRIEF.md`);
+    if (briefPlan?.skip) {
+      console.log(`  - project brief is already ${stateDirName}/PROJECT_BRIEF.md (${briefPlan.skip}; not copied)`);
+    } else if (briefPlan) {
+      if (briefPlan.backup) {
+        if (fileHash(briefPlan.destination) !== briefPlan.currentHash) throw new Error('Project brief changed since preflight.');
+        console.log(`  - saved previous brief to ${briefPlan.backup.recovery.relativeBytes}`);
       }
+      cpSync(briefSource, briefPlan.destination, { force: Boolean(briefPlan.backup), errorOnExist: true });
+      console.log(`  - copied project brief to ${stateDirName}/PROJECT_BRIEF.md`);
     }
 
     generateOpenStandardSkills(initCtx.cwd, initCtx.workflows, { stateDirName });
     console.log('  - generated open-standard skills (.agents/skills/work-*)');
-
-    const runtimeGeneration = generatePlanningCliHelpers(initCtx);
-    console.log(`  - generated local workflow helpers (${stateDirName}/bin/gsdd*)`);
 
     const continuity = ensureWorkStructure(initCtx.cwd, {
       rebuildIndex: !existed,
@@ -607,10 +664,10 @@ export function createCmdInit(ctx) {
       console.log(`  - ${adapter.summary('generated')}`);
     }
 
-    const manifest = buildManifest({
+    publishPlanningCliHelpers(initCtx, helperPlan, (runtimeHelperPaths) => buildManifest({
       planningDir,
       frameworkVersion: ctx.frameworkVersion,
-      runtimeHelperPaths: runtimeGeneration.runtimeHelperPaths,
+      runtimeHelperPaths,
       templateOwnership: templatePlan?.ownership ?? explicitTemplateOwnership(initCtx),
       adapterOwnership: buildAdapterOwnership({
         cwd: initCtx.cwd,
@@ -620,10 +677,9 @@ export function createCmdInit(ctx) {
         selectedPlatforms: interactiveSession.adapterTargets,
       }),
       adapterInventory: getLocalAdapterInventory(initCtx.adapters, initCtx.workflows),
-    });
-    applyObsoleteRuntimeHelperCleanup(planningDir, runtimeGeneration.obsoleteRuntimeHelpers);
-    writeManifest(planningDir, manifest);
+    }));
     if (recovery.historicalRepair) recordHistoricalMigrationCompletion(planningDir, { receipt: 'historical' });
+    console.log(`  - generated local workflow helpers (${stateDirName}/bin/gsdd*)`);
     console.log('  - wrote generation manifest');
     return selectedConfig;
   }
@@ -694,8 +750,26 @@ export function createCmdUpdate(ctx) {
     const writerPlatforms = [...new Set([...platforms, ...adaptersToUpdate.map((adapter) => adapter.name)])];
     const localAdapterTargets = getLocalAdapterTargets(ctx.adapters, ctx.workflows, writerPlatforms);
 
+    // Agent markers can belong to a project that has never used Workspine.
+    // Never generate project files without a workspace to record ownership.
+    if (state.status === 'fresh' && localAdapterTargets.length > 0) {
+      if (platforms.length || hasGeneratedOpenStandardSkills(ctx.cwd)) {
+        console.error('ERROR: Workspine is not initialized. Run `npx -y workspine setup` first.');
+        process.exitCode = 1;
+      } else {
+        console.log('  - no adapters found to update. Run `npx -y workspine setup` first.');
+        if (isDry) console.log('Dry run complete. No files were written.');
+      }
+      return;
+    }
+    if (state.status === 'current' && existingManifest && !existsSync(join(planningDir, 'config.json'))) {
+      console.error(`ERROR: ${stateDirName}/config.json missing. ${MISSING_CONFIG_REPAIR}`);
+      process.exitCode = 1;
+      return;
+    }
+
     let updated = false;
-    let runtimeGeneration = null;
+    let helperPlan;
 
     let templateOwnership = null;
     try {
@@ -720,7 +794,8 @@ export function createCmdUpdate(ctx) {
       const templatePlan = doTemplates && existsSync(planningDir)
         ? planTemplateRefresh({ ...ctx, isDry })
         : null;
-      preflightPlanningCliHelpersReadOnly(ctx);
+      helperPlan = preflightPlanningCliHelpersReadOnly(ctx, { checkWriteAccess: !isDry });
+      adapterPlan.changes.push(...helperPlan.changes);
       if (!isDry) {
         recordHistoricalMigrationCompletion(planningDir, recovery);
         clearStaleMigrationRecord(state, recovery);
@@ -749,13 +824,9 @@ export function createCmdUpdate(ctx) {
       updated = true;
     }
 
-    if (existsSync(planningDir)) {
-      if (isDry) {
-        console.log(`  - would update local workflow helpers (${stateDirName}/bin/gsdd*)`);
-      } else {
-        runtimeGeneration = generatePlanningCliHelpers(ctx);
-      }
-      updated = true;
+    const updateHelpers = existsSync(planningDir);
+    if (updateHelpers && isDry) {
+      console.log(`  - would update local workflow helpers (${stateDirName}/bin/gsdd*)`);
     }
 
     for (const adapter of adaptersToUpdate) {
@@ -769,34 +840,29 @@ export function createCmdUpdate(ctx) {
       updated = true;
     }
 
-    if (!updated) {
+    if (!updated && !updateHelpers) {
       console.log('  - no adapters found to update (run `npx -y workspine init` first; globally installed users can run `workspine init`)');
       if (isDry) console.log('\nDry run complete. No files were written.\n');
       else printRepoUpdateBoundary(ctx);
     } else if (isDry) {
       console.log('\nDry run complete. No files were written.\n');
     } else {
-      if (runtimeGeneration) {
-        const manifest = buildUpdateManifest({
+      if (updateHelpers) {
+        publishPlanningCliHelpers(ctx, helperPlan, (runtimeHelperPaths) => buildUpdateManifest({
           planningDir,
           frameworkVersion: ctx.frameworkVersion,
           updateTemplates: doTemplates,
-          runtimeHelperPaths: runtimeGeneration.runtimeHelperPaths,
+          runtimeHelperPaths,
           templateOwnership,
           adapterOwnership: buildAdapterOwnership({
             cwd: ctx.cwd,
             planningDir,
             targets: localAdapterTargets,
-            existingManifest: existingManifest,
-          selectedPlatforms: platforms,
+            existingManifest,
+            selectedPlatforms: platforms,
           }),
           adapterInventory: getLocalAdapterInventory(ctx.adapters, ctx.workflows),
-        });
-        if (manifest) {
-          if (historicalPruningPlan) applyHistoricalAdapterPruning(historicalPruningPlan);
-          applyObsoleteRuntimeHelperCleanup(planningDir, runtimeGeneration.obsoleteRuntimeHelpers);
-          writeManifest(planningDir, manifest);
-        }
+        }), historicalPruningPlan);
       }
       printRepoUpdateBoundary(ctx);
     }
@@ -822,11 +888,28 @@ function generateOpenStandardSkills(cwd, workflows, { stateDirName = '.work' } =
   for (const workflow of workflows) {
     const dir = join(cwd, '.agents', 'skills', workflow.name);
     mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, 'SKILL.md'), renderSkillContent(workflow, { stateDirName }));
+    writeGeneratedText(join(dir, 'SKILL.md'), renderSkillContent(workflow, { stateDirName }));
   }
 }
 
-function generatePlanningCliHelpers({ packageName, packageVersion, planningDir, stateDirName = '.work' }) {
+// Publish helpers last. Until the manifest is saved, a new helper would look
+// like a consumer file on retry. Only undo our own unchanged exclusive creates.
+function publishPlanningCliHelpers(ctx, helperPlan, makeManifest, historicalPruningPlan) {
+  const created = [];
+  try {
+    const generation = generatePlanningCliHelpers(ctx, helperPlan, created);
+    const manifest = makeManifest(generation.runtimeHelperPaths);
+    if (!manifest) return;
+    if (historicalPruningPlan) applyHistoricalAdapterPruning(historicalPruningPlan);
+    removeUnchangedRuntimeHelpers(ctx.planningDir, generation.obsoleteRuntimeHelpers);
+    writeManifest(ctx.planningDir, manifest);
+  } catch (error) {
+    removeUnchangedRuntimeHelpers(ctx.planningDir, created, 'unrecorded');
+    throw error;
+  }
+}
+
+function generatePlanningCliHelpers({ packageName, packageVersion, planningDir, stateDirName = '.work' }, helperPlan, created) {
   const entries = buildPlanningCliHelperEntries({
     packageName,
     packageVersion,
@@ -841,9 +924,25 @@ function generatePlanningCliHelpers({ packageName, packageVersion, planningDir, 
     assertSameManagedRuntimeRoots(preflight.runtimeContext, currentContext);
     // Best effort only: portable Node cannot close a hostile replacement race after this check.
     assertSafeGeneratedRuntimeHelperTarget(currentContext, absolutePath, entry.relativePath, false);
-    writeFileSync(absolutePath, entry.content);
-    if (!absolutePath.endsWith('.cmd')) {
-      chmodSync(absolutePath, 0o755);
+    const previousHash = helperPlan.existing.get(entry.relativePath);
+    if (previousHash && fileHash(absolutePath) !== previousHash) {
+      refuseGeneratedRuntimeHelperWrite(entry.relativePath, 'file changed since preflight');
+    }
+    writeGeneratedText(absolutePath, entry.content, { flag: previousHash ? 'w' : 'wx' });
+    try {
+      // chmod requires ownership even when the requested mode is unchanged.
+      if (!absolutePath.endsWith('.cmd') && (lstatSync(absolutePath).mode & 0o7777) !== 0o755) {
+        chmodSync(absolutePath, 0o755);
+      }
+    } finally {
+      // chmod changes ctime, which is part of the identity checked on cleanup.
+      if (!previousHash) created.push({
+        relativePath: entry.relativePath,
+        absolutePath,
+        expectedHash: createHash('sha256').update(entry.content).digest('hex'),
+        realTarget: realpathSync(absolutePath),
+        identity: fileIdentity(lstatSync(absolutePath)),
+      });
     }
   }
 
@@ -895,14 +994,33 @@ function managedRuntimeContext(planningDir) {
   };
 }
 
-function preflightPlanningCliHelpersReadOnly({ packageName, packageVersion, planningDir, stateDirName = '.work' }) {
-  if (!existsSync(planningDir)) return;
+function requireWriteAccess(path, displayPath, mode) {
+  try {
+    accessSync(path, mode);
+  } catch (error) {
+    throw new Error(`${error.code}: cannot write ${displayPath}. Restore write access and retry.`, { cause: error });
+  }
+}
+
+function preflightPlanningCliHelpersReadOnly(
+  { packageName, packageVersion, planningDir, stateDirName = '.work' },
+  { checkWriteAccess = false } = {},
+) {
+  const plan = { existing: new Map(), changes: [] };
+  if (!existsSync(planningDir)) return plan;
   const entries = buildPlanningCliHelperEntries({ packageName, packageVersion, stateDirName });
   const runtimeContext = managedRuntimeContext(planningDir);
-  if (!runtimeContext.realRuntimeRoot) return;
+  const directoryMode = constants.W_OK | constants.X_OK;
+  if (!runtimeContext.realRuntimeRoot) {
+    if (checkWriteAccess) requireWriteAccess(planningDir, `${stateDirName}/bin/`, directoryMode);
+    return plan;
+  }
+  const owned = readManifest(planningDir)?.runtimeHelpers;
+  let addsRuntimeHelperOwnership = false;
 
   for (const entry of entries) {
     const absolutePath = resolve(planningDir, entry.relativePath);
+    const displayPath = `${stateDirName}/${entry.relativePath}`;
     if (!pathIsStrictlyInside(runtimeContext.runtimeRoot, absolutePath)) {
       refuseGeneratedRuntimeHelperWrite(entry.relativePath, 'target must remain inside bin/');
     }
@@ -936,9 +1054,39 @@ function preflightPlanningCliHelpersReadOnly({ packageName, packageVersion, plan
         refuseGeneratedRuntimeHelperWrite(entry.relativePath, 'parent resolves outside bin/');
       }
     }
-    if (missingParent) continue;
-    assertSafeGeneratedRuntimeHelperTarget(runtimeContext, absolutePath, entry.relativePath, false);
+    if (!missingParent) assertSafeGeneratedRuntimeHelperTarget(runtimeContext, absolutePath, entry.relativePath, false);
+    const stat = missingParent ? null : lstatSync(absolutePath, { throwIfNoEntry: false });
+    if (!stat) {
+      if (checkWriteAccess) {
+        requireWriteAccess(dirname(missingParent ? currentPath : absolutePath), displayPath, directoryMode);
+        addsRuntimeHelperOwnership ||= !Object.hasOwn(owned ?? {}, entry.relativePath);
+      }
+      continue;
+    }
+    const previous = owned?.[entry.relativePath];
+    if (!/^[a-f0-9]{64}$/.test(previous ?? '')) {
+      throw new Error(`Refusing to replace ${displayPath} without manifest ownership. Move the file aside and retry.`);
+    }
+    if (stat.nlink > 1) refuseGeneratedRuntimeHelperWrite(entry.relativePath, 'target has multiple hard links');
+    if (checkWriteAccess && !generatedTextMatches(readFileSync(absolutePath), entry.content)) {
+      requireWriteAccess(absolutePath, displayPath, constants.W_OK);
+    }
+    const currentHash = fileHash(absolutePath);
+    plan.existing.set(entry.relativePath, currentHash);
+    if (generatedFileHash(absolutePath, previous, currentHash) === previous) continue;
+    const sourceHash = createHash('sha256').update(entry.content).digest('hex');
+    if (generatedFileHash(absolutePath, sourceHash, currentHash) === sourceHash) continue;
+    plan.changes.push(planFileRecovery({
+      workspaceRoot: dirname(planningDir), planningDir, stateDirName, absolutePath,
+      relativePath: displayPath, currentHash, sourceHash,
+    }));
   }
+  // Existing helpers may start importing a new module. Check that the manifest
+  // can record it before publication, whose failure removes unrecorded modules.
+  if (addsRuntimeHelperOwnership) {
+    requireWriteAccess(planningDir, `${stateDirName}/generation-manifest.json`, directoryMode);
+  }
+  return plan;
 }
 
 function directoryIdentity(stat) {
@@ -1095,9 +1243,9 @@ function sameFileIdentity(left, right) {
     && left.ctimeMs === right.ctimeMs;
 }
 
-function warnPreservedRuntimeHelper(relativePath, reason) {
+function warnPreservedRuntimeHelper(relativePath, reason, kind = 'obsolete') {
   const displayPath = String(relativePath).replace(/[\r\n]+/g, '?');
-  console.log(`  - WARN: obsolete runtime helper ${displayPath} ${reason}; preserving it`);
+  console.log(`  - WARN: ${kind} runtime helper ${displayPath} ${reason}; preserving it`);
 }
 
 function planObsoleteRuntimeHelperCleanup(planningDir, entries, runtimeContext) {
@@ -1167,7 +1315,7 @@ function planObsoleteRuntimeHelperCleanup(planningDir, entries, runtimeContext) 
   return candidates;
 }
 
-function applyObsoleteRuntimeHelperCleanup(planningDir, candidates) {
+function removeUnchangedRuntimeHelpers(planningDir, candidates, kind = 'obsolete') {
   if (candidates.length === 0) return;
 
   let runtimeContext;
@@ -1175,7 +1323,7 @@ function applyObsoleteRuntimeHelperCleanup(planningDir, candidates) {
     runtimeContext = managedRuntimeContext(planningDir);
   } catch {
     for (const candidate of candidates) {
-      warnPreservedRuntimeHelper(candidate.relativePath, 'runtime root changed before removal');
+      warnPreservedRuntimeHelper(candidate.relativePath, 'runtime root changed before removal', kind);
     }
     return;
   }
@@ -1192,13 +1340,13 @@ function applyObsoleteRuntimeHelperCleanup(planningDir, candidates) {
         && sameFileIdentity(fileIdentity(stat), candidate.identity)
         && fileHash(candidate.absolutePath) === candidate.expectedHash;
       if (!unchanged) {
-        warnPreservedRuntimeHelper(candidate.relativePath, 'changed before removal');
+        warnPreservedRuntimeHelper(candidate.relativePath, 'changed before removal', kind);
         continue;
       }
       unlinkSync(candidate.absolutePath);
-      console.log(`  - removed obsolete runtime helper ${candidate.relativePath}`);
+      console.log(`  - removed ${kind} runtime helper ${candidate.relativePath}`);
     } catch {
-      warnPreservedRuntimeHelper(candidate.relativePath, 'changed or could not be removed safely');
+      warnPreservedRuntimeHelper(candidate.relativePath, 'changed or could not be removed safely', kind);
     }
   }
 }
@@ -1245,7 +1393,7 @@ function stripManifestTimestamp(manifest) {
   return rest;
 }
 
-async function ensureConfig({ cwd, planningDir, stateDirName = '.work', isAuto, promptApi, preselectedConfig = null }) {
+function ensureConfig({ cwd, planningDir, stateDirName = '.work', isAuto, preselectedConfig = null }) {
   const configFile = join(planningDir, 'config.json');
   const ignoreEntry = `${stateDirName}/`;
   const ignoreMsg = `  - ensured ${stateDirName}/ is gitignored`;
@@ -1269,25 +1417,10 @@ async function ensureConfig({ cwd, planningDir, stateDirName = '.work', isAuto, 
     return;
   }
 
-  if (!process.stdin.isTTY) {
-    const config = buildDefaultConfig({ autoAdvance: false });
-    writeFileSync(configFile, JSON.stringify(config, null, 2));
-    console.log(`  - wrote ${stateDirName}/config.json (non-interactive defaults)\n`);
-    if (!config.commitDocs) ensureGitignoreEntry(cwd, ignoreEntry, ignoreMsg);
-    return;
-  }
-
-  const selected = typeof promptApi.promptForConfig === 'function'
-    ? await promptApi.promptForConfig(cwd)
-    : buildDefaultConfig({ autoAdvance: false });
-
-  if (!selected) {
-    throw new Error('Initialization cancelled');
-  }
-
-  writeFileSync(configFile, JSON.stringify(selected, null, 2));
-  console.log(`  - saved ${stateDirName}/config.json (guided wizard)\n`);
-  if (!selected.commitDocs) ensureGitignoreEntry(cwd, ignoreEntry, ignoreMsg);
+  const config = buildDefaultConfig({ autoAdvance: false });
+  writeFileSync(configFile, JSON.stringify(config, null, 2));
+  console.log(`  - wrote ${stateDirName}/config.json (non-interactive defaults)\n`);
+  if (!config.commitDocs) ensureGitignoreEntry(cwd, ignoreEntry, ignoreMsg);
 }
 
 function readSelectedConfig({ planningDir, isAuto, preselectedConfig }) {
@@ -1326,13 +1459,65 @@ function readSelectedConfig({ planningDir, isAuto, preselectedConfig }) {
   return buildDefaultConfig({ autoAdvance: isAuto });
 }
 
+export function documentTrackingConflict(cwd, stateDirName, { creatingWorkIgnore = false } = {}) {
+  // The new workspace ignore file has !goal.md. It overrides exclusions of
+  // that file, but Git cannot read it if the directory itself is excluded.
+  // No such exception exists for config.json or ROADMAP.md.
+  const paths = [
+    creatingWorkIgnore ? `${stateDirName}/` : `${stateDirName}/goal.md`,
+    `${stateDirName}/config.json`,
+    `${stateDirName}/ROADMAP.md`,
+  ];
+  const result = spawnSync('git', ['check-ignore', '--', ...paths], { cwd, encoding: 'utf8', windowsHide: true });
+  if (result.status === 1) return null;
+  if (result.status === 0) {
+    return `${stateDirName}/ is already ignored but commitDocs is true. Git excludes ${result.stdout.trim().split(/\r?\n/).join(', ')}.`;
+  }
+
+  // Gitless projects still need the existing literal-rule safeguard.
+  const ignore = join(cwd, '.gitignore');
+  if (lstatSync(ignore, { throwIfNoEntry: false })?.isFile()) {
+    const rules = readFileSync(ignore, 'utf8').split(/\r?\n/);
+    const literals = new Set([stateDirName, `${stateDirName}/`, `/${stateDirName}`, `/${stateDirName}/`]);
+    const lastMatch = rules.findLast((line) => literals.has(line) || (line.startsWith('!') && literals.has(line.slice(1))));
+    if (literals.has(lastMatch)) {
+      return `${stateDirName}/ is already ignored but commitDocs is true.`;
+    }
+  }
+  return null;
+}
+
 function preflightCommitDocsOwnership(cwd, stateDirName, config) {
   if (!config?.commitDocs) return;
-  const gitignorePath = join(cwd, '.gitignore');
-  if (!existsSync(gitignorePath)) return;
-  const ignored = readFileSync(gitignorePath, 'utf-8').split(/\r?\n/);
-  if (ignored.includes(`${stateDirName}/`)) {
-    throw new Error(`Refusing init: ${stateDirName}/ is already ignored but commitDocs is true. Remove that user-owned ignore entry manually, then retry.`);
+  const conflict = documentTrackingConflict(cwd, stateDirName, {
+    creatingWorkIgnore: !lstatSync(join(cwd, stateDirName, '.gitignore'), { throwIfNoEntry: false }),
+  });
+  if (conflict) throw new Error(`Refusing init: ${conflict} Remove the matching ignore rule manually, then retry.`);
+}
+
+function preflightFreshWrites({ cwd, stateDirName }, targets, config) {
+  // Fresh setup has no manifest to recover a partial install. Check the
+  // nearest existing directory for each new target before creating state.
+  const directories = new Set([cwd]);
+  for (const { relativePath } of targets) {
+    let parent = dirname(join(cwd, relativePath));
+    while (parent !== cwd && !existsSync(parent)) parent = dirname(parent);
+    directories.add(parent);
+  }
+  const check = (target, mode) => {
+    try {
+      accessSync(target, mode);
+    } catch (error) {
+      throw new Error(`Cannot write ${relative(cwd, target) || 'workspace root'} (${error.code}). Restore write access and retry setup.`);
+    }
+  };
+  for (const dir of directories) check(dir, constants.W_OK | constants.X_OK);
+  const ignore = join(cwd, '.gitignore');
+  if (existsSync(ignore)) {
+    const rules = readFileSync(ignore, 'utf8').split(/\r?\n/);
+    if (!rules.includes(`${stateDirName}/.local/`) || (config?.commitDocs === false && !rules.includes(`${stateDirName}/`))) {
+      check(ignore, constants.W_OK);
+    }
   }
 }
 
@@ -1362,14 +1547,14 @@ function assertSafeGitignoreTarget(cwd) {
   }
 }
 
-function ensureGitignoreEntry(cwd, entry, message) {
+function ensureGitignoreEntry(cwd, entry, message, { append = false } = {}) {
   // Revalidate immediately before every write. The earlier init preflight is
   // intentionally not trusted across the mutation boundary.
   assertSafeGitignoreTarget(cwd);
   const gitignorePath = join(cwd, '.gitignore');
   const hasGitignore = existsSync(gitignorePath);
   const current = hasGitignore ? readFileSync(gitignorePath, 'utf-8') : '';
-  const next = withGitignoreEntry(current, entry);
+  const next = withGitignoreEntry(current, entry, { append });
   if (next !== current) {
     writeFileSync(gitignorePath, next);
     console.log(message);

@@ -533,6 +533,13 @@ describe('Brownfield branch agreement', () => {
     git(['worktree', 'add', '-b', 'topic', linked]);
     const app = path.join(linked, 'packages', 'app');
     fs.mkdirSync(app, { recursive: true });
+    // The parent fixture ignores .work/ at every depth. Exercise that
+    // inherited exclusion first, then make the nested workspace trackable.
+    const blocked = await runCliAsMain(app, ['init', '--workspace-root', app, '--auto', '--tools', 'agents']);
+    assert.equal(blocked.exitCode, 1, blocked.output);
+    assert.match(blocked.stderr, /ignored.*commitDocs/);
+    assert.deepEqual(fs.readdirSync(app), []);
+    fs.writeFileSync(path.join(app, '.gitignore'), '!.work/\n');
     const initialized = await runCliAsMain(app, ['init', '--workspace-root', app, '--auto', '--tools', 'agents']);
     assert.equal(initialized.exitCode, 0, initialized.output);
 

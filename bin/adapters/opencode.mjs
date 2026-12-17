@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from 'fs';
-import { mkdirSync, writeFileSync } from '../lib/migration-writes.mjs';
+import { mkdirSync } from '../lib/migration-writes.mjs';
+import { writeGeneratedText } from '../lib/generated-text.mjs';
 import os from 'os';
 import { join } from 'path';
 import {
@@ -265,18 +266,18 @@ function createOpenCodeAdapter({
         const content = workflow.name === 'work-plan'
           ? renderOpenCodePlanCommand({ stateDirName })
           : renderOpenCodeCommandContent(workflow, { stateDirName });
-        writeFileSync(
+        writeGeneratedText(
           join(commandsDir, `${workflow.name}.md`),
           content
         );
       }
 
       mkdirSync(agentsDir, { recursive: true });
-      writeFileSync(
+      writeGeneratedText(
         join(agentsDir, `${SUBAGENT_IDS.planChecker}.md`),
         renderOpenCodePlanChecker(getDelegateContent('plan-checker.md'), checkerModelId)
       );
-      writeFileSync(
+      writeGeneratedText(
         join(agentsDir, `${SUBAGENT_IDS.approachExplorer}.md`),
         renderOpenCodeApproachExplorer(getDelegateContent('approach-explorer.md'), explorerModelId)
       );

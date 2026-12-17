@@ -19,9 +19,11 @@ It brings decisions to you and keeps development consistent across agents and se
 npx -y workspine setup
 ```
 
-This installs npm's published `latest`. GitHub `main` may contain unreleased workflow changes;
-follow the installed `.agents/skills/work-*/SKILL.md` files for your version. Check the published
-version with `npm view workspine version` and the version you run with `npx -y workspine --version`.
+If the project has a local dependency on Workspine, `npx` can use that version.
+For npm's published `latest`, run `npx -y workspine@latest setup`.
+Check the version you run with `npx -y workspine --version` and the published version with
+`npm view workspine version`. GitHub `main` may contain unreleased changes.
+Follow the installed `.agents/skills/work-*/SKILL.md` files for your version.
 
 Setup is interactive when a terminal is available. In CI or another headless/non-TTY environment, use
 `npx -y workspine setup --yes` so Workspine has explicit permission to perform the bounded setup writes.
@@ -73,8 +75,13 @@ After you approve the plan, run `work-execute`, then `work-verify`.
 You normally interact through those `work-*` skills. The generated `.work/bin/` helper runtime is for workflow
 mechanics and advanced recovery, not a command catalog you need to learn before using Workspine.
 
-Use `npx -y workspine health` to check the installation and `npx -y workspine update` to repair
-generated files. Both are network-free.
+To check and refresh generated files with the latest release, run
+`npx -y workspine@latest health` and `npx -y workspine@latest update`.
+Keep using `@latest` or update your local dependency. With an older local version,
+`npx -y workspine update` can downgrade the generated files.
+
+Workspine runs `health` and `update` offline. `npx` may contact the npm registry to resolve or
+download the package, even when it has a cached copy.
 
 If you already have a legacy `.planning/` workspace, setup offers a byte-preserving move to `.work/`
 and explains why. It never migrates silently, and declining leaves the old files untouched.

@@ -4,6 +4,7 @@
 
 const { test, describe, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert');
+const { execFileSync } = require('node:child_process');
 const { createHash } = require('node:crypto');
 const fs = require('fs');
 const path = require('path');
@@ -196,6 +197,71 @@ describe('generation manifest', () => {
     assert.deepStrictEqual(afterNoArg.adapterFiles[governancePath], before.adapterFiles[governancePath]);
   });
 
+  function runShellNext(cwd) {
+    const output = execFileSync(path.join(cwd, '.work/bin/gsdd'), ['next'], {
+      cwd, encoding: 'utf8', stdio: 'pipe', env: { ...process.env, WORKSPINE_UPDATE_AWARENESS: '0' },
+    });
+    assert.strictEqual(JSON.parse(output).operation, 'next');
+  }
+
+  test('Git CRLF checkout stays byte-stable through health and update', async (t) => {
+    const out = createTempProject();
+    t.after(() => cleanup(out));
+    const git = (...args) => execFileSync('git', args, { cwd: tmpDir, encoding: 'utf8', stdio: 'pipe' });
+    git('init', '-q');
+    git('config', 'core.autocrlf', 'true');
+    const ignore = path.join(tmpDir, '.gitignore');
+    fs.writeFileSync(ignore, 'build/\r\nlogs/\r\n');
+    const setup = await runCliAsMain(tmpDir, ['setup', '--all', '--yes']);
+    assert.strictEqual(setup.exitCode, 0, setup.output);
+    git('add', '.work', '.agents', '.claude', '.opencode', '.codex', 'AGENTS.md', '.gitignore');
+    git('checkout-index', '--all', `--prefix=${out.replace(/\\/g, '/')}/`);
+    const diff = () => git(`--work-tree=${out}`, 'diff', '--name-only');
+    assert.strictEqual(diff(), '');
+    const template = path.join(out, '.work/templates/spec.md');
+    assert.match(fs.readFileSync(template, 'utf8'), /\r\n/);
+    const before = snapshotTree(out);
+    const health = async () => JSON.parse((await runCliAsMain(out, ['health', '--json'])).stdout);
+    assert.strictEqual((await health()).status, 'healthy');
+    const result = await runCliAsMain(out, ['update']);
+    assert.strictEqual(result.exitCode, 0, result.output);
+    assert.strictEqual(diff(), '');
+    assert.ok(!fs.existsSync(path.join(out, '.work/.local/template-recovery')));
+    assert.strictEqual(sha256(JSON.stringify(snapshotTree(out))), sha256(JSON.stringify(before)));
+    assert.strictEqual((await health()).status, 'healthy');
+    if (process.platform === 'linux') runShellNext(out);
+    assert.strictEqual(fs.readFileSync(ignore, 'utf8'), 'build/\r\nlogs/\r\n.work/.local/\r\n');
+
+    fs.appendFileSync(template, 'owner edit\r\n');
+    const edited = fs.readFileSync(template);
+    assert.ok((await health()).warnings.some(({ id, message }) => id === 'W2' && message.includes('spec.md')));
+    const refresh = await runCliAsMain(out, ['update']);
+    assert.strictEqual(refresh.exitCode, 0, refresh.output);
+    const recovery = path.join(out, '.work/.local/template-recovery');
+    const copies = fs.readdirSync(recovery).filter((file) => file.endsWith('.original'));
+    assert.strictEqual(copies.length, 1);
+    assert.deepStrictEqual(fs.readFileSync(path.join(recovery, copies[0])), edited);
+  });
+
+  test('update repairs a previously checked out CRLF shell launcher without backup churn', async (t) => {
+    if (process.platform !== 'linux') return t.skip('requires Linux shebang handling');
+    const setup = await runCliAsMain(tmpDir, ['setup', '--all', '--yes']);
+    assert.strictEqual(setup.exitCode, 0, setup.output);
+    const shim = path.join(tmpDir, '.work/bin/gsdd');
+    const original = fs.readFileSync(shim, 'utf8');
+    fs.writeFileSync(shim, original.replace(/\n/g, '\r\n'));
+    const health = async () => JSON.parse((await runCliAsMain(tmpDir, ['health', '--json'])).stdout);
+    const warning = (await health()).warnings.find(({ id }) => id === 'W11');
+    assert.match(warning?.message ?? '', /\.work\/bin\/gsdd /);
+    assert.match(warning.fix, /workspine update/);
+    const result = await runCliAsMain(tmpDir, ['update']);
+    assert.strictEqual(result.exitCode, 0, result.output);
+    runShellNext(tmpDir);
+    assert.strictEqual(fs.readFileSync(shim, 'utf8'), original);
+    assert.strictEqual((await health()).status, 'healthy');
+    assert.ok(!fs.existsSync(path.join(tmpDir, '.work/.local/template-recovery')));
+  });
+
   test('repeated dry updates are byte-for-byte read-only', async () => {
     await initProjectWithArgs('--auto', '--tools', 'all');
     const before = snapshotTree(tmpDir);
@@ -204,6 +270,25 @@ describe('generation manifest', () => {
     assert.strictEqual(first.exitCode, 0, first.output);
     assert.strictEqual(second.exitCode, 0, second.output);
     assert.deepStrictEqual(snapshotTree(tmpDir), before);
+  });
+
+  test('update preserves byte-exact edits to an owned helper before refreshing it', async () => {
+    await initProject();
+    const target = '.work/bin/gsdd.ps1';
+    const original = Buffer.from('# local script\r\n');
+    fs.writeFileSync(path.join(tmpDir, target), original);
+    const before = snapshotTree(tmpDir);
+    const dry = await runCliAsMain(tmpDir, ['update', '--dry-run']);
+    assert.strictEqual(dry.exitCode, 0, dry.output);
+    assert.deepStrictEqual(snapshotTree(tmpDir), before);
+    const result = await runCliAsMain(tmpDir, ['update']);
+    assert.strictEqual(result.exitCode, 0, result.output);
+    const dir = path.join(tmpDir, '.work/.local/template-recovery');
+    const receipt = fs.readdirSync(dir).filter((file) => file.endsWith('.json'))
+      .map((file) => readJson(path.join(dir, file))).find((entry) => entry.targetPath === target);
+    assert.strictEqual(receipt.oldHash, sha256(original));
+    assert.deepStrictEqual(fs.readFileSync(path.join(tmpDir, receipt.recoveryPath)), original);
+    assert.strictEqual(receipt.newHash, sha256(fs.readFileSync(path.join(tmpDir, target))));
   });
 
   test('modified generated adapter gets byte-exact recovery before replacement', async () => {

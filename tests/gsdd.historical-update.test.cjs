@@ -125,6 +125,92 @@ describe('historical repository update bridge', () => {
     }
   });
 
+  function setup035(patch, ...flags) {
+    const tag = `v0.35.${patch}`;
+    const fixture = fs.mkdtempSync(path.join(suiteRoot, `${tag}-`));
+    requireSuccess(run('git', ['checkout', '--quiet', '--force', tag], { cwd: sourceClone }), tag);
+    const pkg = path.join(sourceClone, 'package.json');
+    fs.writeFileSync(pkg, JSON.stringify({ ...JSON.parse(fs.readFileSync(pkg)), version: tag.slice(1) }));
+    requireSuccess(run(process.execPath, [path.join(sourceClone, 'bin', 'gsdd.mjs'), 'setup', ...flags, '--yes'], { cwd: fixture }), tag);
+    return fixture;
+  }
+
+  test('0.35.3 upgrade refuses an unowned helper before any write', () => {
+    const cwd = setup035(3);
+    const helper = 'bin/lib/migration-writes.mjs';
+    const manifest = JSON.parse(fs.readFileSync(path.join(cwd, '.work/generation-manifest.json')));
+    assert.ok(!Object.hasOwn(manifest.runtimeHelpers, helper));
+    fs.writeFileSync(path.join(cwd, '.work', helper), '// our custom database migration utility\n');
+    const before = snapshotTree(cwd);
+    for (const args of [['health', '--json'], ['update', '--dry-run'], ['update'], ['health', '--json'], ['init', '--tools', 'claude']]) {
+      const result = run(process.execPath, [CURRENT_CLI, ...args], { cwd });
+      if (args[0] === 'health') {
+        const warning = JSON.parse(result.stdout).warnings.find(({ id }) => id === 'W11');
+        assert.match(warning.fix, /manual/i);
+        assert.match(warning.fix, /migration-writes\.mjs/);
+      } else {
+        assert.strictEqual(result.status, 1, result.stdout);
+        assert.match(result.stderr, /migration-writes\.mjs.*ownership/i);
+      }
+      assert.deepStrictEqual(snapshotTree(cwd), before);
+    }
+  });
+
+  test('0.35.3 upgrade retries after a late Claude skill write failure', (t) => {
+    if (process.platform === 'win32' || process.getuid?.() === 0) return t.skip('requires non-root POSIX permissions');
+    const cwd = setup035(3, '--all');
+    const skill = path.join(cwd, '.claude/skills/work-execute/SKILL.md');
+    const helper = 'bin/lib/migration-writes.mjs';
+    const manifest = () => JSON.parse(fs.readFileSync(path.join(cwd, '.work/generation-manifest.json')));
+    assert.ok(!Object.hasOwn(manifest().runtimeHelpers, helper));
+    fs.chmodSync(skill, 0o444);
+    try {
+      const failed = updateFixture(cwd);
+      assert.strictEqual(failed.status, 1, failed.stdout);
+      assert.match(failed.stderr, /EACCES.*work-execute\/SKILL\.md/);
+    } finally {
+      fs.chmodSync(skill, 0o644);
+    }
+    requireSuccess(updateFixture(cwd), 'retry after restoring write access');
+    const bytes = fs.readFileSync(path.join(cwd, '.work', helper));
+    assert.strictEqual(manifest().runtimeHelpers[helper], createHash('sha256').update(bytes).digest('hex'));
+    const health = run(process.execPath, [CURRENT_CLI, 'health', '--json'], { cwd });
+    assert.strictEqual(JSON.parse(health.stdout).status, 'healthy', health.stdout);
+  });
+
+  test('0.35.3 upgrade retries after a failed manifest write without claiming the helper', (t) => {
+    if (process.platform === 'win32' || process.getuid?.() === 0) return t.skip('requires non-root POSIX permissions');
+    const cwd = setup035(3);
+    const work = path.join(cwd, '.work');
+    const helper = path.join(work, 'bin/lib/migration-writes.mjs');
+    const before = snapshotTree(cwd);
+    fs.chmodSync(work, 0o555);
+    try {
+      const failed = updateFixture(cwd);
+      assert.strictEqual(failed.status, 1, failed.stdout);
+      assert.match(failed.stderr, /EACCES.*generation-manifest\.json/);
+    } finally {
+      fs.chmodSync(work, 0o755);
+    }
+    assert.ok(!fs.existsSync(helper), 'no unowned helper should survive a failed manifest write');
+    requireSuccess(run(path.join(work, 'bin/gsdd'), ['next'], { cwd }), 'installed next before retrying update');
+    assert.deepStrictEqual(snapshotTree(cwd), before);
+    requireSuccess(updateFixture(cwd), 'retry after restoring manifest write access');
+    assert.ok(fs.existsSync(helper));
+  });
+
+  test('0.35 upgrades recommend update for an absent new helper', () => {
+    for (const patch of [0, 1, 2, 3]) {
+      const cwd = setup035(patch);
+      const health = () => JSON.parse(run(process.execPath, [CURRENT_CLI, 'health', '--json'], { cwd }).stdout);
+      const warning = health().warnings.find(({ id }) => id === 'W11');
+      assert.match(warning.fix, /^Run `npx -y workspine update`/);
+      assert.doesNotMatch(warning.fix, /manual|backup/i);
+      requireSuccess(updateFixture(cwd), 'upgrade');
+      assert.strictEqual(health().status, 'healthy');
+    }
+  });
+
   test('accepts a completed v0.36.0 migration after a Git CRLF launcher checkout', () => {
     const fixture = fs.mkdtempSync(path.join(suiteRoot, 'v0-36-0-migration-'));
     requireSuccess(run('git', ['checkout', '--quiet', '--force', 'v0.36.0'], { cwd: sourceClone }), 'checkout v0.36.0');

@@ -22,6 +22,8 @@ import {
   resolveGlobalInstallRoots,
 } from './global-install.mjs';
 import {
+  MISSING_CONFIG_REPAIR,
+  documentTrackingConflict,
   preflightLocalInitRepair,
   preflightLocalUpdateRepair,
 } from './init-flow.mjs';
@@ -204,7 +206,25 @@ export function buildGlobalHealthReport(ctx, healthArgs = []) {
  * state. ctx should provide: { frameworkVersion, workflows }.
  */
 export function buildHealthReport(ctx, healthArgs = []) {
-    const { planningDir, workspaceRoot, invalid, error, stateDirName = '.work', state } = resolveWorkspaceContext(healthArgs, { cwd: ctx.cwd });
+  const workspace = resolveWorkspaceContext(healthArgs, { cwd: ctx.cwd });
+  try {
+    return inspectWorkspaceHealth(ctx, workspace);
+  } catch (error) {
+    if (!['EACCES', 'EPERM'].includes(error?.code) || !error.path) throw error;
+    const target = relative(workspace.workspaceRoot, error.path).split(sep).join('/');
+    return {
+      status: 'broken',
+      errors: [{
+        id: 'E11', severity: 'ERROR', message: `Cannot read ${target} (${error.code}).`,
+        fix: 'Restore read access to the file and its parent directories, then rerun health.',
+      }],
+      warnings: [],
+      info: [],
+    };
+  }
+}
+
+function inspectWorkspaceHealth(ctx, { planningDir, workspaceRoot, invalid, error, stateDirName = '.work', state }) {
     if (invalid) {
       return {
         status: 'broken',
@@ -234,16 +254,19 @@ export function buildHealthReport(ctx, healthArgs = []) {
     }
     const cwd = workspaceRoot;
     const frameworkSourceMode = isFrameworkSourceRepo(cwd);
-    const healthCheckIds = ['E1', 'E2', 'E3', 'E4', 'E5', 'E6', 'E7', 'E8', 'E9', 'W1', 'W2', 'W3', 'W4', 'W5', 'W6', ...TRUTH_CHECK_IDS, 'W13', 'W14', 'I1', 'I2', 'I3'];
+    const healthCheckIds = ['E1', 'E2', 'E3', 'E4', 'E5', 'E6', 'E7', 'E8', 'E9', 'E11', 'W1', 'W2', 'W3', 'W4', 'W5', 'W6', ...TRUTH_CHECK_IDS, 'W13', 'W14', 'W15', 'I1', 'I2', 'I3'];
 
     // Pre-init guard
     if (!existsSync(join(planningDir, 'config.json'))) {
+      const existing = state.status === 'current';
+      const fix = existing ? MISSING_CONFIG_REPAIR : 'Run `npx -y workspine setup`';
+      const message = `${statePath(stateDirName, 'config.json')} missing`;
       return {
         status: 'broken',
-        errors: [{ id: 'E1', severity: 'ERROR', message: `${statePath(stateDirName, 'config.json')} missing`, fix: 'Run `npx -y workspine setup`' }],
+        errors: [{ id: 'E1', severity: 'ERROR', message, fix }],
         warnings,
         info: [],
-        humanMessage: 'Not initialized. Run `npx -y workspine setup`.',
+        humanMessage: existing ? `${message}. ${fix}` : `Not initialized. ${fix}.`,
       };
     }
 
@@ -275,6 +298,14 @@ export function buildHealthReport(ctx, healthArgs = []) {
         severity: 'ERROR',
         message: `${statePath(stateDirName, 'config.json')} is unparseable`,
         fix: `Repair or restore ${statePath(stateDirName, 'config.json')} manually from a trusted copy, then rerun health. Init refuses an invalid existing config rather than replacing it.`,
+      });
+    }
+
+    if (config?.commitDocs === true) {
+      const conflict = documentTrackingConflict(cwd, stateDirName);
+      if (conflict) warnings.push({
+        id: 'W15', severity: 'WARN', message: conflict,
+        fix: 'Review Git ignore rules for project documents or set commitDocs to false for local-only state.',
       });
     }
 

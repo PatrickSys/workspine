@@ -161,6 +161,197 @@ describe('gsdd setup facade', () => {
       cleanup(consumer);
     }
   });
+  test('tracked setup respects effective Git exclusions and later negations', async () => {
+    execFileSync('git', ['init', '-q'], { cwd: tmpDir });
+    const ignore = path.join(tmpDir, '.gitignore');
+    for (const rule of ['/.work/', '.work', '.*', '.work/', '/.work/ROADMAP.md']) {
+      writeFile(ignore, `${rule}\n`);
+      const before = snapshotTree(tmpDir);
+      const setup = await runCliAsMain(tmpDir, ['setup', '--yes']);
+      assert.strictEqual(setup.exitCode, 1, setup.output);
+      assert.match(setup.stderr, /ignored.*commitDocs/);
+      assert.deepStrictEqual(snapshotTree(tmpDir), before);
+      const health = await runCliAsMain(tmpDir, ['health', '--json']);
+      assert.strictEqual(JSON.parse(health.stdout).status, 'broken');
+      const ignored = execFileSync('git', ['check-ignore', '-v', '.work/goal.md', '.work/config.json', '.work/ROADMAP.md'], { cwd: tmpDir, encoding: 'utf8' });
+      assert.match(ignored, /\.work\/ROADMAP\.md/);
+    }
+    writeFile(ignore, '.work/\n!.work/\n');
+    const allowed = await runCliAsMain(tmpDir, ['setup', '--yes']);
+    assert.strictEqual(allowed.exitCode, 0, allowed.output);
+    writeFile(ignore, '/.work/\n');
+    const health = JSON.parse((await runCliAsMain(tmpDir, ['health', '--json'])).stdout);
+    assert.ok(health.warnings.some(({ message }) => /ignored.*commitDocs/.test(message)));
+  });
+
+  test('fresh setup accounts for the planned goal.md Git exception', async () => {
+    execFileSync('git', ['init', '-q'], { cwd: tmpDir });
+    writeFile(path.join(tmpDir, '.gitignore'), '/.work/goal.md\n');
+    const setup = await runCliAsMain(tmpDir, ['setup', '--yes']);
+    assert.strictEqual(setup.exitCode, 0, setup.output);
+    const docs = ['.work/goal.md', '.work/config.json', '.work/ROADMAP.md'];
+    const ignored = spawnSync('git', ['check-ignore', '--', ...docs], { cwd: tmpDir, encoding: 'utf8' });
+    assert.strictEqual(ignored.status, 1, ignored.stdout + ignored.stderr);
+    const health = async () => JSON.parse((await runCliAsMain(tmpDir, ['health', '--json'])).stdout);
+    assert.strictEqual((await health()).status, 'healthy');
+
+    // Health must use the rules on disk, even when the local exception is gone.
+    const local = path.join(tmpDir, '.work/.gitignore');
+    fs.unlinkSync(local);
+    assert.ok((await health()).warnings.some(({ id, message }) => id === 'W15' && message.includes('goal.md')));
+    writeFile(local, '# keep existing rules\n');
+    const before = snapshotTree(tmpDir);
+    const init = await runCliAsMain(tmpDir, ['init', '--auto', '--tools', 'claude']);
+    assert.strictEqual(init.exitCode, 1, init.output);
+    assert.match(init.stderr, /ignored.*goal\.md/);
+    assert.deepStrictEqual(snapshotTree(tmpDir), before);
+  });
+
+  test('tracked setup probes the future workspace as a Git directory', async () => {
+    execFileSync('git', ['init', '-q'], { cwd: tmpDir });
+    writeFile(path.join(tmpDir, '.gitignore'), '.work\n!.work/\n');
+    const setup = await runCliAsMain(tmpDir, ['setup', '--yes']);
+    assert.strictEqual(setup.exitCode, 0, setup.output);
+    const docs = ['.work/goal.md', '.work/config.json', '.work/ROADMAP.md'];
+    const ignored = spawnSync('git', ['check-ignore', '--', ...docs], { cwd: tmpDir, encoding: 'utf8' });
+    assert.strictEqual(ignored.status, 1, ignored.stdout + ignored.stderr);
+  });
+
+  test('setup outside Git honors the last literal workspace ignore rule', async () => {
+    await withEnv({ GIT_CEILING_DIRECTORIES: path.dirname(tmpDir) }, async () => {
+      const ignore = path.join(tmpDir, '.gitignore');
+      writeFile(ignore, '!/.work/\n/.work/\n');
+      const before = snapshotTree(tmpDir);
+      const refused = await runCliAsMain(tmpDir, ['setup', '--yes']);
+      assert.strictEqual(refused.exitCode, 1, refused.output);
+      assert.match(refused.stderr, /ignored.*commitDocs/);
+      assert.deepStrictEqual(snapshotTree(tmpDir), before);
+
+      writeFile(ignore, '/.work/\n!/.work/\n');
+      const setup = await runCliAsMain(tmpDir, ['setup', '--yes']);
+      assert.strictEqual(setup.exitCode, 0, setup.output);
+      const config = JSON.parse(fs.readFileSync(path.join(tmpDir, '.work/config.json')));
+      assert.strictEqual(config.commitDocs, true);
+    });
+  });
+
+  test('fresh setup stops before writes on permission errors and can retry', async (t) => {
+    if (process.platform === 'win32' || process.getuid?.() === 0) return t.skip('requires non-root POSIX permissions');
+    for (const target of ['.gitignore', '.agents']) {
+      const root = path.join(tmpDir, target.slice(1));
+      const blocked = path.join(root, target);
+      const directory = target === '.agents';
+      if (directory) fs.mkdirSync(blocked, { recursive: true });
+      else writeFile(blocked, 'foo/\n');
+      fs.chmodSync(blocked, directory ? 0o555 : 0o444);
+      try {
+        const before = snapshotTree(root);
+        const result = runInstalled(path.join(ROOT, 'bin/gsdd.mjs'), root, ['setup', '--yes']);
+        assert.strictEqual(result.status, 1, result.stdout + result.stderr);
+        assert.ok(result.stderr.includes(target), result.stderr);
+        assert.doesNotMatch(result.stderr, /at .*Sync \(/);
+        assert.deepStrictEqual(snapshotTree(root), before);
+      } finally {
+        fs.chmodSync(blocked, directory ? 0o755 : 0o644);
+      }
+      for (const args of [['setup', '--yes'], ['update'], ['init', '--auto', '--tools', 'claude']]) {
+        const result = await runCliAsMain(root, args);
+        assert.strictEqual(result.exitCode, 0, result.output);
+      }
+      assert.ok(fs.existsSync(path.join(root, '.work/generation-manifest.json')));
+    }
+  });
+
+  test('init retries after a missing launcher could not be restored', (t) => {
+    if (process.platform === 'win32' || process.getuid?.() === 0) return t.skip('requires non-root POSIX permissions');
+    const cli = (args) => runInstalled(path.join(ROOT, 'bin/gsdd.mjs'), tmpDir, args);
+    const setup = cli(['setup', '--yes']);
+    assert.strictEqual(setup.status, 0, setup.stdout + setup.stderr);
+    const bin = path.join(tmpDir, '.work/bin');
+    const launcher = path.join(bin, 'gsdd');
+    const governance = path.join(tmpDir, 'AGENTS.md');
+    const initArgs = ['init', '--auto', '--tools', 'agents'];
+    fs.unlinkSync(launcher);
+    fs.chmodSync(bin, 0o555);
+    try {
+      const failed = cli(initArgs);
+      assert.strictEqual(failed.status, 1, failed.stdout + failed.stderr);
+      assert.match(failed.stderr, /EACCES.*\.work\/bin\/gsdd/);
+    } finally {
+      fs.chmodSync(bin, 0o755);
+    }
+    const governanceWrittenOnFailure = fs.existsSync(governance);
+    const retry = cli(initArgs);
+    assert.strictEqual(retry.status, 0, retry.stdout + retry.stderr);
+    assert.ok(!governanceWrittenOnFailure, 'the failed init should leave governance untouched');
+    assert.ok(fs.existsSync(launcher));
+    assert.ok(fs.existsSync(governance));
+    const manifest = JSON.parse(fs.readFileSync(path.join(tmpDir, '.work/generation-manifest.json')));
+    assert.ok(Object.hasOwn(manifest.adapterFiles, 'AGENTS.md'));
+  });
+
+  test('shared init leaves the mode of another user’s unchanged helper alone', (t) => {
+    if (process.platform === 'win32') return t.skip('requires POSIX modes');
+    fs.chmodSync(tmpDir, 0o2775);
+    const cli = (args, env) => runInstalled(path.join(ROOT, 'bin/gsdd.mjs'), tmpDir, args, env);
+    const initArgs = ['init', '--auto', '--tools', 'agents'];
+    const originalUmask = process.umask(0o002);
+    try {
+      const setup = cli(['setup', '--yes']);
+      assert.strictEqual(setup.status, 0, setup.stdout + setup.stderr);
+      const helper = path.join(tmpDir, '.work/bin/gsdd.mjs');
+      assert.strictEqual(fs.statSync(helper).mode & 0o777, 0o755);
+
+      // Model Linux refusing chmod to a non-owner, without requiring a second
+      // OS account on the test runner. Filesystem reads and writes stay real.
+      const denyNonOwnerChmod = `
+        import fs from 'node:fs';
+        import { syncBuiltinESMExports } from 'node:module';
+        import { resolve } from 'node:path';
+        const { chmodSync } = fs;
+        fs.chmodSync = (filename, mode) => {
+          if (filename === resolve('.work/bin/gsdd.mjs')) {
+            throw Object.assign(new Error('EPERM: chmod .work/bin/gsdd.mjs'), { code: 'EPERM' });
+          }
+          return chmodSync(filename, mode);
+        };
+        syncBuiltinESMExports();
+      `;
+      const shared = cli(initArgs, {
+        NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent(denyNonOwnerChmod)}`,
+      });
+      const retry = cli(initArgs);
+      assert.strictEqual(shared.status, 0, shared.stdout + shared.stderr);
+      assert.strictEqual(retry.status, 0, retry.stdout + retry.stderr);
+      const manifest = JSON.parse(fs.readFileSync(path.join(tmpDir, '.work/generation-manifest.json')));
+      assert.ok(Object.hasOwn(manifest.adapterFiles, 'AGENTS.md'));
+    } finally {
+      process.umask(originalUmask);
+    }
+  });
+
+  test('nested setup preview and consent name both root files', async () => {
+    execFileSync('git', ['init', '-q'], { cwd: tmpDir });
+    const sub = path.join(tmpDir, 'sub');
+    fs.mkdirSync(sub);
+    const before = snapshotTree(tmpDir);
+    const dry = await runCliAsMain(sub, ['setup', '--dry-run']);
+    assert.strictEqual(dry.exitCode, 0, dry.output);
+    assert.match(dry.stdout, /goal\.md/);
+    assert.match(dry.stdout, /\.gitignore/);
+    assert.deepStrictEqual(snapshotTree(tmpDir), before);
+    const result = await runPromptedSetup(sub, [], {
+      confirmSetup: async ({ details }) => {
+        assert.match(details.join(' '), /goal\.md/);
+        assert.match(details.join(' '), /\.gitignore/);
+        return true;
+      },
+    });
+    assert.strictEqual(result.exitCode, 0, result.output);
+    for (const file of ['goal.md', '.gitignore']) assert.ok(fs.existsSync(path.join(tmpDir, file)));
+    assert.deepStrictEqual(fs.readdirSync(sub), []);
+  });
+
   test('dry run is zero-write and hidden --dry remains compatible', async () => {
     const before = fs.readdirSync(tmpDir);
     const result = await runCliAsMain(tmpDir, ['setup', '--dry-run']);
@@ -202,6 +393,51 @@ describe('gsdd setup facade', () => {
       assert.strictEqual(result.exitCode, 1, `${args.join(' ')}\n${result.output}`);
       assert.deepStrictEqual(snapshotTree(tmpDir), before, `${args.join(' ')} wrote bytes`);
     }
+  });
+
+  test('update before setup cannot orphan files beside an agent marker', async () => {
+    for (const marker of ['CLAUDE.md', '.codex/config.toml']) {
+      const root = path.join(tmpDir, path.basename(marker));
+      writeFile(path.join(root, marker), '');
+      execFileSync('git', ['init', '-q'], { cwd: root });
+      const before = snapshotTree(root);
+      for (const args of [['update'], ['update', '--dry-run']]) {
+        const result = await runCliAsMain(root, args);
+        assert.strictEqual(result.exitCode, 1, result.output);
+        assert.match(result.stderr, /workspine setup/);
+        assert.deepStrictEqual(snapshotTree(root), before);
+      }
+      const health = await runCliAsMain(root, ['health', '--json']);
+      assert.match(JSON.parse(health.stdout).errors[0].fix, /workspine setup/);
+      for (const args of [['setup', '--yes'], ['init', '--auto', '--tools', 'all']]) {
+        const result = await runCliAsMain(root, args);
+        assert.strictEqual(result.exitCode, 0, result.output);
+      }
+      assert.strictEqual(fs.readFileSync(path.join(root, marker), 'utf8'), '');
+    }
+  });
+
+  test('missing config in an existing workspace routes to a working init repair', async () => {
+    const setup = await runCliAsMain(tmpDir, ['setup', '--yes']);
+    assert.strictEqual(setup.exitCode, 0, setup.output);
+    fs.unlinkSync(path.join(tmpDir, '.work/config.json'));
+    const before = snapshotTree(tmpDir);
+    for (const args of [['health', '--json'], ['setup', '--yes'], ['update'], ['health', '--json']]) {
+      const result = await runCliAsMain(tmpDir, args);
+      if (args[0] === 'health') {
+        const issue = JSON.parse(result.stdout).errors[0];
+        assert.strictEqual(issue.id, 'E1');
+        assert.match(issue.fix, /npx -y workspine init/);
+        assert.doesNotMatch(issue.fix, /workspine setup/);
+      } else {
+        assert.match(result.output, /workspine init/);
+        if (args[0] === 'update') assert.strictEqual(result.exitCode, 1, result.output);
+      }
+      assert.deepStrictEqual(snapshotTree(tmpDir), before);
+    }
+    const repaired = runInstalled(path.join(ROOT, 'bin/gsdd.mjs'), tmpDir, ['init']);
+    assert.strictEqual(repaired.status, 0, repaired.stderr);
+    assert.strictEqual(JSON.parse((await runCliAsMain(tmpDir, ['health', '--json'])).stdout).status, 'healthy');
   });
 
   test('partial current state is zero-write and routes to update/health', async () => {
@@ -353,6 +589,64 @@ describe('gsdd setup facade', () => {
     assert.match(refused.stderr, /Could not prepare migration recovery storage.*Injected recovery storage denial/);
     assert.doesNotMatch(refused.stderr, /Unexpected legacy rename/);
     assert.deepStrictEqual(snapshotTree(tmpDir), before);
+  });
+
+  test('repeating a brief import refuses to discard later project edits', async () => {
+    const args = ['init', '--auto', '--tools', 'claude', '--brief', 'project.md'];
+    const brief = path.join(tmpDir, '.work/PROJECT_BRIEF.md');
+    writeFile(path.join(tmpDir, 'project.md'), 'draft\n');
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const result = await runCliAsMain(tmpDir, args);
+      assert.strictEqual(result.exitCode, 0, result.output);
+      assert.strictEqual(fs.readFileSync(brief, 'utf8'), 'draft\n');
+    }
+    writeFile(brief, 'approved changes from owner\n');
+    const before = snapshotTree(tmpDir);
+    const result = await runCliAsMain(tmpDir, args);
+    assert.strictEqual(result.exitCode, 1, result.output);
+    assert.match(result.stderr, /PROJECT_BRIEF\.md.*--brief/);
+    assert.deepStrictEqual(snapshotTree(tmpDir), before);
+  });
+
+  test('repeating a symlink brief import skips the same file only', async (t) => {
+    if (process.platform === 'win32') return t.skip('requires POSIX symlinks');
+    const args = ['init', '--auto', '--tools', 'claude', '--brief', 'project.md'];
+    const source = path.join(tmpDir, 'project.md');
+    const destination = path.join(tmpDir, '.work/PROJECT_BRIEF.md');
+    writeFile(path.join(tmpDir, 'draft.md'), 'draft');
+    fs.symlinkSync('draft.md', source);
+    const first = await runCliAsMain(tmpDir, args);
+    assert.strictEqual(first.exitCode, 0, first.output);
+    const target = fs.readlinkSync(destination);
+    const repeat = await runCliAsMain(tmpDir, args);
+    assert.strictEqual(repeat.exitCode, 0, repeat.output);
+    assert.match(repeat.output, /same file; not copied/);
+    assert.strictEqual(fs.readlinkSync(destination), target);
+    assert.strictEqual(fs.readFileSync(destination, 'utf8'), 'draft');
+
+    fs.unlinkSync(source);
+    writeFile(source, 'other draft');
+    for (const dangling of [false, true]) {
+      if (dangling) fs.unlinkSync(path.join(tmpDir, 'draft.md'));
+      const before = snapshotTree(tmpDir);
+      const refused = await runCliAsMain(tmpDir, args);
+      assert.strictEqual(refused.exitCode, 1, refused.output);
+      assert.match(refused.stderr, /PROJECT_BRIEF\.md must be a regular file/);
+      assert.deepStrictEqual(snapshotTree(tmpDir), before);
+    }
+  });
+
+  test('a successful migration keeps a recoverable copy of a replaced brief', async () => {
+    const original = Buffer.from([0, 13, 10, 255]);
+    writeFile(path.join(tmpDir, '.planning/config.json'), '{"initVersion":"v1.1"}');
+    writeFile(path.join(tmpDir, '.planning/PROJECT_BRIEF.md'), original);
+    writeFile(path.join(tmpDir, 'replacement.md'), 'new brief\n');
+    const result = await runCliAsMain(tmpDir, ['init', '--migrate', '--auto', '--tools', 'agents', '--brief', 'replacement.md']);
+    assert.strictEqual(result.exitCode, 0, result.output);
+    assert.strictEqual(fs.readFileSync(path.join(tmpDir, '.work/PROJECT_BRIEF.md'), 'utf8'), 'new brief\n');
+    const backup = result.stdout.match(/\.work\/\.local\/template-recovery\/[a-f0-9]+\.original/);
+    assert.ok(backup, result.output);
+    assert.deepStrictEqual(fs.readFileSync(path.join(tmpDir, backup[0])), original);
   });
 
   test('migration retains the original brief on disk when rollback cannot restore it', async () => {

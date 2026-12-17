@@ -2,6 +2,7 @@
 
 import { createHash } from 'crypto';
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync } from 'fs';
+import { generatedFileHash } from './generated-text.mjs';
 import { mkdirSync, unlinkSync } from './migration-writes.mjs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'path';
 import { fileURLToPath } from 'url';
@@ -151,7 +152,11 @@ export function hashDirectory(dir, baseDir = dir) {
 
 function hashRelativeFiles(baseDir, relativePaths) {
   const normalizedPaths = [...new Set(relativePaths.map((file) => String(file).replace(/\\/g, '/')))].sort();
-  return Object.fromEntries(normalizedPaths.map((file) => [file, fileHash(join(baseDir, file))]));
+  const previous = readManifest(baseDir)?.runtimeHelpers;
+  return Object.fromEntries(normalizedPaths.map((file) => {
+    const path = join(baseDir, file);
+    return [file, generatedFileHash(path, previous?.[file], fileHash(path))];
+  }));
 }
 
 /**
@@ -530,36 +535,41 @@ export function planAdapterGeneration({ cwd, planningDir, targets, manifest, sta
     }
     const currentHash = fileHash(absolutePath);
     const expectedHash = replacementHashes?.[relativePath] ?? owned.hash;
-    if (currentHash === expectedHash) continue;
+    if (generatedFileHash(absolutePath, expectedHash, currentHash) === expectedHash) continue;
     // Recovery records the source bytes that will actually replace the target,
     // never the stale source hash from the previous manifest generation.
     const sourceHash = currentSourceHash;
-    const recovery = adapterRecoveryPaths(planningDir, stateDirName, relativePath, currentHash, sourceHash);
-    for (const destination of [recovery.bytes, recovery.receipt]) {
-      assertSafeAdapterTarget(workspaceRoot, destination, `recovery destination for ${relativePath}`);
-      if (existsSync(destination)) {
-        const stat = lstatSync(destination);
-        if (stat.isSymbolicLink() || !stat.isFile()) throw new Error(`Refusing adapter update: conflicting recovery for ${relativePath}. Preserve the existing recovery and retry.`);
-      }
-    }
-    const originalBytes = readFileSync(absolutePath);
-    const receipt = Buffer.from(JSON.stringify({
-      targetPath: relativePath,
-      action: 'replace',
-      oldHash: currentHash,
-      newHash: sourceHash,
-      recoveryPath: recovery.relativeBytes,
-    }, null, 2));
-    if (existsSync(recovery.bytes) && !readFileSync(recovery.bytes).equals(originalBytes)) {
-      throw new Error(`Refusing adapter update: conflicting recovery bytes for ${relativePath}. Preserve the existing recovery and retry.`);
-    }
-    if (existsSync(recovery.receipt) && !readFileSync(recovery.receipt).equals(receipt)) {
-      throw new Error(`Refusing adapter update: conflicting recovery receipt for ${relativePath}. Preserve the existing recovery and retry.`);
-    }
-    changes.push({ relativePath, absolutePath, originalBytes, recovery, receipt });
+    changes.push(planFileRecovery({ workspaceRoot, planningDir, stateDirName, relativePath, absolutePath, currentHash, sourceHash }));
   }
 
   return { changes, targets, ownership };
+}
+
+/** Share the same recovery directory, collision checks and receipts across generated files. */
+export function planFileRecovery({ workspaceRoot, planningDir, stateDirName, relativePath, absolutePath, currentHash, sourceHash }) {
+  const recovery = adapterRecoveryPaths(planningDir, stateDirName, relativePath, currentHash, sourceHash);
+  for (const destination of [recovery.bytes, recovery.receipt]) {
+    assertSafeAdapterTarget(workspaceRoot, destination, `recovery destination for ${relativePath}`);
+    if (existsSync(destination)) {
+      const stat = lstatSync(destination);
+      if (stat.isSymbolicLink() || !stat.isFile()) throw new Error(`Refusing adapter update: conflicting recovery for ${relativePath}. Preserve the existing recovery and retry.`);
+    }
+  }
+  const originalBytes = readFileSync(absolutePath);
+  const receipt = Buffer.from(JSON.stringify({
+    targetPath: relativePath,
+    action: 'replace',
+    oldHash: currentHash,
+    newHash: sourceHash,
+    recoveryPath: recovery.relativeBytes,
+  }, null, 2));
+  if (existsSync(recovery.bytes) && !readFileSync(recovery.bytes).equals(originalBytes)) {
+    throw new Error(`Refusing adapter update: conflicting recovery bytes for ${relativePath}. Preserve the existing recovery and retry.`);
+  }
+  if (existsSync(recovery.receipt) && !readFileSync(recovery.receipt).equals(receipt)) {
+    throw new Error(`Refusing adapter update: conflicting recovery receipt for ${relativePath}. Preserve the existing recovery and retry.`);
+  }
+  return { relativePath, absolutePath, originalBytes, recovery, receipt };
 }
 
 /** Persist byte-exact recovery evidence after a successful preflight. */
@@ -604,7 +614,7 @@ export function buildAdapterOwnership({ cwd, planningDir, targets, existingManif
       adapter: target.adapter,
       source,
       sourceHash,
-      hash: fileHash(absolutePath),
+      hash: generatedFileHash(absolutePath, prior?.hash, fileHash(absolutePath)),
     };
   }
   return {

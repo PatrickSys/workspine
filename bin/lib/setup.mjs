@@ -1,7 +1,7 @@
 import { existsSync, lstatSync, statSync } from 'fs';
 import { join, resolve } from 'path';
 import { spawnSync } from 'child_process';
-import { createCmdInit } from './init-flow.mjs';
+import { createCmdInit, MISSING_CONFIG_REPAIR } from './init-flow.mjs';
 import { createCmdInstall, resolveGlobalInstallRoots } from './global-install.mjs';
 import { promptConfirm, promptMultiSelect } from './init-prompts.mjs';
 import { parseFlagValue } from './cli-utils.mjs';
@@ -93,10 +93,13 @@ async function confirmSetup({ promptApi, details, input = process.stdin, output 
   });
 }
 
+const PROJECT_ROOT_WRITES = 'Create root goal.md if missing and create or update root .gitignore as needed.';
+
 function printProjectDryRun(root, tools) {
   console.log('Workspine setup (dry run)');
   console.log(`  scope: project (${root})`);
   console.log('  - would create .work/ and portable .agents/skills/work-*');
+  console.log(`  - ${PROJECT_ROOT_WRITES}`);
   for (const tool of tools.filter((entry) => !['agents', 'portable'].includes(entry))) console.log(`  - would create ${tool} native surfaces`);
   if (tools.includes('agents')) console.log('  - would update root AGENTS.md governance');
   console.log('  No files were written.');
@@ -179,6 +182,10 @@ export function createCmdSetup(ctx) {
       if (recovery.legacyLauncher) {
         return fail(`${LEGACY_LAUNCHER_WARNING} ${LEGACY_LAUNCHER_REPAIR}`);
       }
+      if (!existsSync(join(state.dir, 'config.json'))) {
+        console.log(`Workspine state already exists at ${root}. No files were written. ${MISSING_CONFIG_REPAIR}`);
+        return;
+      }
       const removedMarker = !dryRun && clearStaleMigrationRecord(state, recovery);
       reportMigrationOriginals(root);
       const noWrites = removedMarker ? '' : ' No files were written.';
@@ -210,7 +217,13 @@ export function createCmdSetup(ctx) {
       console.log('Claude home detected. For Claude skills in a fresh repo: npx -y workspine setup --agent claude --yes. After portable setup, add them with: npx -y workspine init --tools claude');
     }
     if (dryRun) return printProjectDryRun(root, tools);
-    if (!yes && !(await confirmSetup({ promptApi: ctx.setupPromptApi, details: [`Bounded write set: .work/, .agents/skills/work-*, and ${tools.join(', ')} selected project surfaces.`] }))) {
+    const details = [
+      `Bounded write set: .work/, .agents/skills/work-*, and ${tools.join(', ')} selected project surfaces.`,
+      `Project root: ${root}`,
+      PROJECT_ROOT_WRITES,
+    ];
+    if (tools.includes('agents')) details.push('Create or update root AGENTS.md governance.');
+    if (!yes && !(await confirmSetup({ promptApi: ctx.setupPromptApi, details }))) {
       return fail('Setup cancelled; no files were written.');
     }
 

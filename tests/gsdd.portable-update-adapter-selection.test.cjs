@@ -92,3 +92,55 @@ test('update repairs a portable install in a repository that has CLAUDE.md', asy
     cleanup(home);
   }
 });
+
+test('portable health ignores unrelated Codex config but flags an actual target collision', async (t) => {
+  const project = createTempProject();
+  t.after(() => cleanup(project));
+  const codex = path.join(project, '.codex');
+  fs.mkdirSync(codex);
+  fs.writeFileSync(path.join(codex, 'config.toml'), 'model = "gpt-5.2"\n');
+  const health = async () => JSON.parse((await runCliAsMain(project, ['health', '--json'])).stdout);
+  for (const args of [['setup', '--yes'], ['update']]) {
+    const result = await runCliAsMain(project, args);
+    assert.equal(result.exitCode, 0, result.output);
+    assert.deepEqual(readJson(path.join(project, '.work/generation-manifest.json')).adapterSelection, []);
+    assert.equal((await health()).status, 'healthy');
+    assert.deepEqual(fs.readdirSync(codex), ['config.toml']);
+  }
+  fs.mkdirSync(path.join(codex, 'agents'));
+  fs.writeFileSync(path.join(codex, 'agents/work-plan-checker.toml'), '# custom\n');
+  const warning = (await health()).warnings.find(({ id }) => id === 'W11');
+  assert.match(warning.fix, /manual.*work-plan-checker\.toml/);
+  assert.doesNotMatch(warning.fix, /work-approach-explorer/);
+});
+
+test('portable health flags a dangling symlink in an unselected runtime target', async (t) => {
+  const project = createTempProject();
+  const home = createTempProject();
+  t.after(() => { cleanup(project); cleanup(home); });
+  await withEnv({ GSDD_TEST_HOME: home, WORKSPINE_UPDATE_AWARENESS: '0' }, async () => {
+    const setup = await runCliAsMain(project, ['setup', '--yes']);
+    assert.equal(setup.exitCode, 0, setup.output);
+    assert.deepEqual(readJson(path.join(project, '.work', 'generation-manifest.json')).adapterSelection, []);
+    const agentsDir = path.join(project, '.codex', 'agents');
+    fs.mkdirSync(agentsDir, { recursive: true });
+    const target = path.join(agentsDir, 'work-plan-checker.toml');
+    try {
+      fs.symlinkSync(path.join(project, 'missing-codex-agent.toml'), target, 'file');
+    } catch (error) {
+      if (['EPERM', 'EACCES', 'ENOSYS'].includes(error.code)) {
+        t.skip(`symlink creation unavailable in this environment: ${error.code}`);
+        return;
+      }
+      throw error;
+    }
+
+    const health = await runCliAsMain(project, ['health', '--json']);
+    assert.equal(health.exitCode, 0, health.output);
+    const report = JSON.parse(health.stdout);
+    const warning = report.warnings.find(({ id }) => id === 'W11');
+    assert.ok(warning, health.stdout);
+    assert.match(warning.message, /\.codex\/agents\/work-plan-checker\.toml \[collision\]/);
+    assert.match(warning.fix, /manual.*work-plan-checker\.toml/);
+  });
+});

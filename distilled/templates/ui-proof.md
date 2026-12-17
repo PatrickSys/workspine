@@ -96,9 +96,14 @@ Write one record per checked flow:
 - Stale after: route markup, interaction behavior, data fixture, or viewport assumptions change.
 ```
 
-For failed or partial proof, use the failure-cause names defined in
-`distilled/references/proof-rules.md` and record the narrowed claim or follow-up
-trigger.
+## Failed or partial proof
+
+Record the failure cause and explain what the evidence still supports or when to retry.
+
+- Use `product_bug` when the product behavior or rendered UI is wrong.
+- Use `missing_infra` when a required runtime, browser, server, credential, or fixture is unavailable.
+- Use `flaky_harness` when an unstable check prevents a reliable result.
+- Use `ambiguous_spec` when the expected behavior or acceptance criteria are unclear.
 
 ## Claim Boundary
 

@@ -77,6 +77,7 @@ function writeAlignedTruthFixtures() {
 | E7 | ERROR | x |
 | E8 | ERROR | x |
 | E9 | ERROR | x |
+| E11 | ERROR | x |
 | W1 | WARN | x |
 | W2 | WARN | x |
 | W3 | WARN | x |
@@ -90,6 +91,7 @@ function writeAlignedTruthFixtures() {
 | W11 | WARN | x |
 | W13 | WARN | x |
 | W14 | WARN | x |
+| W15 | WARN | x |
 | I1 | INFO | x |
 | I2 | INFO | x |
 | I3 | INFO | x |
@@ -1206,6 +1208,49 @@ describe('Health — WARN: adapter and truth drift detection', () => {
     assert.ok(warning, 'missing .work/bin helper should be repairable generated-surface drift');
     assert.match(warning.message, /\.work\/bin\/gsdd\.mjs/);
     assert.match(warning.fix, /npx -y workspine update/);
+  });
+
+  test('health reports missing owned governance and offers a working repair', async () => {
+    const setup = await runCliAsMain(tmpDir, ['setup', '--yes', '--agent', 'generic']);
+    assert.strictEqual(setup.exitCode, 0, setup.output);
+    const manifest = JSON.parse(fs.readFileSync(path.join(tmpDir, '.work/generation-manifest.json')));
+    assert.ok(manifest.adapterFiles['AGENTS.md']);
+    fs.unlinkSync(path.join(tmpDir, 'AGENTS.md'));
+    const before = snapshotTree(tmpDir);
+    const health = async () => JSON.parse((await runCliAsMain(tmpDir, ['health', '--json'])).stdout);
+    const report = await health();
+    assert.strictEqual(report.status, 'degraded');
+    const warning = report.warnings.find(({ id }) => id === 'W11');
+    assert.match(warning.message, /AGENTS\.md \[missing\]/);
+    assert.match(warning.fix, /npx -y workspine init --tools agents/);
+    assert.doesNotMatch(warning.fix, /workspine update/);
+    const update = await runCliAsMain(tmpDir, ['update']);
+    assert.strictEqual(update.exitCode, 1, update.output);
+    assert.deepStrictEqual(snapshotTree(tmpDir), before);
+    const repair = await runCliAsMain(tmpDir, ['init', '--tools', 'agents']);
+    assert.strictEqual(repair.exitCode, 0, repair.output);
+    assert.strictEqual((await health()).status, 'healthy');
+    assert.strictEqual((await runCliAsMain(tmpDir, ['update'])).exitCode, 0);
+  });
+
+  test('unreadable template leaves health JSON parseable and names the file', async (t) => {
+    if (process.platform === 'win32' || process.getuid?.() === 0) return t.skip('requires non-root POSIX permissions');
+    const setup = await runCliAsMain(tmpDir, ['setup', '--yes']);
+    assert.strictEqual(setup.exitCode, 0, setup.output);
+    const file = path.join(tmpDir, '.work/templates/spec.md');
+    fs.chmodSync(file, 0);
+    try {
+      const result = await runCliAsMain(tmpDir, ['health', '--json']);
+      assert.strictEqual(result.exitCode, 1, result.output);
+      assert.strictEqual(result.stderr, '');
+      const report = JSON.parse(result.stdout);
+      assert.strictEqual(report.status, 'broken');
+      assert.ok(report.errors.some(({ message }) => message.includes('.work/templates/spec.md') && message.includes('EACCES')));
+    } finally {
+      fs.chmodSync(file, 0o644);
+    }
+    const clean = await runCliAsMain(tmpDir, ['health', '--json']);
+    assert.strictEqual(JSON.parse(clean.stdout).status, 'healthy');
   });
 
   test('missing owned Claude runtime target → W11 emits supported init repair and restores the file', async () => {

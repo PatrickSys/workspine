@@ -1,6 +1,7 @@
 import { existsSync, lstatSync, readFileSync } from 'fs';
 import { dirname, join } from 'path';
 import { fileURLToPath } from 'url';
+import { generatedTextMatches } from './generated-text.mjs';
 import {
   buildPlanningCliHelperEntries,
   buildPortableSkillEntries,
@@ -65,7 +66,8 @@ function compareGeneratedFile({
       return {
         runtime,
         relativePath,
-        status: owned ? 'missing' : 'unowned-missing',
+        // A new helper needs no prior ownership when there is nothing to replace.
+        status: owned || runtime === 'workspace-helper' ? 'missing' : 'unowned-missing',
         repairCommand: missingRepairCommand,
         retryCommand: missingRepairCommand,
         owned,
@@ -102,9 +104,11 @@ function compareGeneratedFile({
     };
   }
 
-  const actualContent = normalizeContent(readFileSync(absolutePath, 'utf-8'));
-  const expected = normalizeContent(expectedContent);
-  if (actualContent === expected) {
+  // The consumer owns the text around the governance block. Only check
+  // presence and file type here, leaving block validation to the writer.
+  if (runtime === 'agents') return { runtime, relativePath, status: 'clean', repairCommand, owned };
+
+  if (generatedTextMatches(readFileSync(absolutePath), expectedContent)) {
     return {
       runtime,
       relativePath,
@@ -471,6 +475,14 @@ export function collectExpectedRuntimeSurfaceGroups({ cwd = process.cwd(), workf
       })),
     },
     {
+      runtime: 'agents',
+      label: 'root governance',
+      root: 'AGENTS.md',
+      repairCommand: 'npx -y workspine update',
+      missingRepairCommand: 'npx -y workspine init --tools agents',
+      entries: [{ relativePath: 'AGENTS.md' }],
+    },
+    {
       runtime: 'claude',
       label: 'Claude Code native surfaces',
       root: '.claude',
@@ -515,7 +527,8 @@ export function evaluateRuntimeFreshness({ cwd = process.cwd(), workflows = [] }
   const groups = collectExpectedRuntimeSurfaceGroups({ cwd, workflows }).map((group) => {
     const selectionManifest = ownershipManifest ?? manifest;
     const nativeRuntime = ['claude', 'opencode', 'codex'].includes(group.runtime);
-    const explicitSelection = nativeRuntime && Array.isArray(selectionManifest?.adapterSelection);
+    const explicitSelection = (nativeRuntime || group.runtime === 'agents')
+      && Array.isArray(selectionManifest?.adapterSelection);
     const manifestSelected = group.runtime !== 'workspace-helper' && (
       group.entries.some((entry) => localTargetOwned(
         selectionManifest,
@@ -525,9 +538,15 @@ export function evaluateRuntimeFreshness({ cwd = process.cwd(), workflows = [] }
       ))
       || (explicitSelection && selectionManifest.adapterSelection.includes(group.runtime))
     );
+    const explicitlyUnselected = explicitSelection && !manifestSelected;
+    // An unselected runtime directory is ignored unless it contains a real generated target
+    // that would collide with Workspine output.
+    const hasExistingTarget = explicitlyUnselected && nativeRuntime
+      && group.entries.some((entry) => lstatSync(join(cwd, entry.relativePath), { throwIfNoEntry: false }) !== undefined);
     const installed = group.runtime === 'workspace-helper'
       ? existsSync(state.dir)
-      : manifestSelected || (!explicitSelection && existsSync(join(cwd, group.root)));
+      : manifestSelected || hasExistingTarget
+        || (!explicitSelection && group.runtime !== 'agents' && existsSync(join(cwd, group.root)));
     const comparisons = installed
       ? group.entries.map((entry) => compareGeneratedFile({
         cwd,
@@ -537,7 +556,7 @@ export function evaluateRuntimeFreshness({ cwd = process.cwd(), workflows = [] }
         owned: localTargetOwned(ownershipManifest, state.name, group.runtime, entry.relativePath),
         repairCommand: group.repairCommand,
         missingRepairCommand: group.missingRepairCommand,
-      }))
+      })).filter((entry) => !(explicitlyUnselected && nativeRuntime && entry.status === 'unowned-missing'))
       : [];
 
     const stale = comparisons.filter((entry) => entry.status === 'stale');
@@ -545,7 +564,7 @@ export function evaluateRuntimeFreshness({ cwd = process.cwd(), workflows = [] }
 
     return {
       ...group,
-      installed,
+      installed: comparisons.length > 0,
       comparisons,
       stale,
       missing,
@@ -580,7 +599,7 @@ export function getRuntimeFreshnessRepairGuidance(report) {
   if (!report || report.issueCount === 0) return 'Run `npx -y workspine update` to regenerate installed runtime surfaces.';
   const manualIssues = report.issues.filter((entry) =>
     entry.manual === true
-    || entry.owned === false
+    || (entry.owned === false && entry.status !== 'missing')
     || ['collision', 'unreadable', 'unowned', 'unowned-missing'].includes(entry.status));
   const automaticIssues = report.issues.filter((entry) => !manualIssues.includes(entry));
   const commands = [...new Set(automaticIssues.map((entry) => entry.repairCommand).filter(Boolean))];
