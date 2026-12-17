@@ -538,9 +538,15 @@ export function evaluateRuntimeFreshness({ cwd = process.cwd(), workflows = [] }
       ))
       || (explicitSelection && selectionManifest.adapterSelection.includes(group.runtime))
     );
+    const explicitlyUnselected = explicitSelection && !manifestSelected;
+    // An unselected runtime directory is ignored unless it contains a real generated target
+    // that would collide with Workspine output.
+    const hasExistingTarget = explicitlyUnselected && nativeRuntime
+      && group.entries.some((entry) => existsSync(join(cwd, entry.relativePath)));
     const installed = group.runtime === 'workspace-helper'
       ? existsSync(state.dir)
-      : manifestSelected || (!explicitSelection && group.runtime !== 'agents' && existsSync(join(cwd, group.root)));
+      : manifestSelected || hasExistingTarget
+        || (!explicitSelection && group.runtime !== 'agents' && existsSync(join(cwd, group.root)));
     const comparisons = installed
       ? group.entries.map((entry) => compareGeneratedFile({
         cwd,
@@ -550,7 +556,7 @@ export function evaluateRuntimeFreshness({ cwd = process.cwd(), workflows = [] }
         owned: localTargetOwned(ownershipManifest, state.name, group.runtime, entry.relativePath),
         repairCommand: group.repairCommand,
         missingRepairCommand: group.missingRepairCommand,
-      })).filter((entry) => !nativeRuntime || manifestSelected || entry.status !== 'unowned-missing')
+      })).filter((entry) => !(explicitlyUnselected && nativeRuntime && entry.status === 'unowned-missing'))
       : [];
 
     const stale = comparisons.filter((entry) => entry.status === 'stale');

@@ -198,7 +198,7 @@ describe('gsdd setup facade', () => {
     // Health must use the rules on disk, even when the local exception is gone.
     const local = path.join(tmpDir, '.work/.gitignore');
     fs.unlinkSync(local);
-    assert.ok((await health()).warnings.some(({ id, message }) => id === 'W14' && message.includes('goal.md')));
+    assert.ok((await health()).warnings.some(({ id, message }) => id === 'W15' && message.includes('goal.md')));
     writeFile(local, '# keep existing rules\n');
     const before = snapshotTree(tmpDir);
     const init = await runCliAsMain(tmpDir, ['init', '--auto', '--tools', 'claude']);
