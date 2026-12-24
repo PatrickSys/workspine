@@ -20,8 +20,8 @@ otherwise unprovable legacy files are never silently adopted or deleted.
 
 ## 0.36.1
 
-A patch release for moving old workspaces, checking them and setting up a project. The commands are the same as in
-0.36.0. Notes for 0.35.1 to 0.36.0 are on the [releases page](https://github.com/PatrickSys/workspine/releases).
+A patch release for moving old workspaces, checking them and setting up a project. No commands were added or
+removed. Notes for 0.35.1 to 0.36.0 are on the [releases page](https://github.com/PatrickSys/workspine/releases).
 
 ### What changes for you
 
@@ -46,7 +46,7 @@ A patch release for moving old workspaces, checking them and setting up a projec
 * **An interrupted move with a new brief.** If `init --migrate --brief <file>` stops while it writes the new brief, the next
   run refuses and keeps all files. You then have to recover by hand.
 * **An empty `.workspine-recovery-*` folder.** `setup` refuses while one exists, even if the workspace is fine. `health`
-  names the folder, and `update` still works.
+  names the folder, and `update` still works. If the folder is empty, you can delete it.
 
 # [0.35.0](https://github.com/PatrickSys/workspine/compare/v0.34.0...v0.35.0) (2026-08-31)
 
