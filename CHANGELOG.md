@@ -18,6 +18,36 @@ installs and removes stale local `gsdd-*` skills only when their exact historica
 bytes prove they were Workspine-generated. Modified, unknown, additional, or
 otherwise unprovable legacy files are never silently adopted or deleted.
 
+## 0.36.1
+
+A patch release for moving old workspaces, checking them and setting up a project. The commands are the same as in
+0.36.0. Notes for 0.35.1 to 0.36.0 are on the [releases page](https://github.com/PatrickSys/workspine/releases).
+
+### What changes for you
+
+* **Moving a `.planning/` workspace.** After an interrupted `setup --migrate --yes`, setup no longer says the workspace
+  is ready when it is not. Run the same command again to finish. The original files it replaces stay in a
+  `.workspine-migration-originals-*` folder in the project root. Delete it when you no longer need it.
+* **Health.** `health` now reports unfinished moves, missing or changed backups, broken launchers and unreadable files. It
+  no longer warns when Git only changed line endings.
+* **Project brief.** Importing a brief again no longer replaces your edits in `.work/PROJECT_BRIEF.md`. The command stops
+  with an error instead. 0.36.0 replaced them.
+* **Setup and update.** Both check for write access and for files they do not own before they change anything.
+* **Roadmap archives.** `<details>` in code examples, inline code or comments no longer hides the phases after it.
+
+### Known issues
+
+* **Windows and macOS: a move interrupted at its very first step.** If it stops right after it creates an empty
+  `.workspine-migration-pending.json` folder, setup refuses to continue. `.planning/` has not been touched. Check that no
+  other setup is running, delete that empty folder and run `setup --migrate --yes` again. 0.36.0 did not have this problem.
+* **A launcher you edited in a workspace moved by 0.36.0.** If you changed `.work/bin/gsdd.mjs` by hand, `setup`, `init` and
+  `update` refuse and keep your edit. 0.36.0 replaced it without asking. Move your copy out of the project and run
+  `npx -y workspine@latest update` to get a new launcher.
+* **An interrupted move with a new brief.** If `init --migrate --brief <file>` stops while it writes the new brief, the next
+  run refuses and keeps all files. You then have to recover by hand.
+* **An empty `.workspine-recovery-*` folder.** `setup` refuses while one exists, even if the workspace is fine. `health`
+  names the folder, and `update` still works.
+
 # [0.35.0](https://github.com/PatrickSys/workspine/compare/v0.34.0...v0.35.0) (2026-08-31)
 
 ### Bug Fixes
