@@ -1536,6 +1536,31 @@ describe('Phase 29 lifecycle-state helper', () => {
     assert.strictEqual(fs.readFileSync(roadmap, 'utf8'), [...example, ...active.map((line) => line.replace('[ ]', '[-]'))].join('\r\n'));
   });
 
+  for (const [name, opener, closer] of [
+    ['a closing tag after text', '<details>', 'Archived notes.</details>'],
+    ['a closing tag after another tag', '<details>', '<p>Archived notes.</p></details>'],
+    ['a closing tag in a list item', '<details>', '- Archived notes.</details>'],
+    ['a deeply indented closing tag', '<details>', '    </details>'],
+    ['an opening tag after text', 'v1.0 <details>', '</details>'],
+    ['a balanced pair inside the archive', '<details>', 'See <details>notes</details> here.\n</details>'],
+    ['an opening tag in a comment', '<!-- <details> -->\n<details>', '</details>'],
+    ['a quoted closing tag inside the archive', '<details>', 'Close it with `</details>`.\n\n- [x] **Phase 03: Also old**\n\n</details>'],
+  ]) {
+    test(`phases after an archive stay live with ${name}`, async () => {
+      writeProjectFile(tmpDir, '.work/ROADMAP.md', [
+        '# Roadmap', '', opener, '', '- [x] **Phase 01: Old**', closer, '', '- [ ] **Phase 02: Live**', '',
+      ].join('\n'));
+
+      const listed = await runCliAsMain(tmpDir, ['find-phase']);
+      assert.strictEqual(listed.exitCode, 0, listed.output);
+      assert.deepStrictEqual(JSON.parse(listed.stdout).phases, [
+        { number: '02', name: 'Live', status: 'not_started' },
+      ]);
+      const updated = await runCliAsMain(tmpDir, ['phase-status', '02', 'in_progress']);
+      assert.strictEqual(updated.exitCode, 0, updated.output);
+    });
+  }
+
   test('find-phase includes an indented roadmap entry when choosing the current phase', async () => {
     writeProjectFile(tmpDir, '.work/ROADMAP.md', [
       '# Roadmap',
