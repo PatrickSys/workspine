@@ -33,7 +33,8 @@ removed. Notes for 0.35.1 to 0.36.0 are on the [releases page](https://github.co
 * **Project brief.** Importing a brief again no longer replaces your edits in `.work/PROJECT_BRIEF.md`. The command stops
   with an error instead. 0.36.0 replaced them.
 * **Setup and update.** Both check for write access and for files they do not own before they change anything.
-* **Roadmap archives.** `<details>` in code examples, inline code or comments no longer hides the phases after it.
+* **Roadmap archives.** `<details>` in a code block, or in inline code or a comment on one line, no longer hides the
+  phases after it.
 
 ### Known issues
 
@@ -49,6 +50,8 @@ removed. Notes for 0.35.1 to 0.36.0 are on the [releases page](https://github.co
   names the folder, and `update` still works. If the folder is empty, you can delete it.
 * **Workspaces from 0.33 or 0.34 that were set up without an `AGENTS.md`.** `update` refuses and changes nothing, as in
   0.36.0.
+* **`<details>` as plain text in a roadmap.** An escaped `\\<details>`, or one inside a comment or inline code that spans
+  several lines, still hides the phases after it, as in 0.36.0. Put it in inline code on one line instead.
 
 # [0.35.0](https://github.com/PatrickSys/workspine/compare/v0.34.0...v0.35.0) (2026-08-31)
 
