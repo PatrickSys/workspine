@@ -47,6 +47,8 @@ removed. Notes for 0.35.1 to 0.36.0 are on the [releases page](https://github.co
   run refuses and keeps all files. You then have to recover by hand.
 * **An empty `.workspine-recovery-*` folder.** `setup` refuses while one exists, even if the workspace is fine. `health`
   names the folder, and `update` still works. If the folder is empty, you can delete it.
+* **Workspaces from 0.33 or 0.34 that were set up without an `AGENTS.md`.** `update` refuses and changes nothing, as in
+  0.36.0.
 
 # [0.35.0](https://github.com/PatrickSys/workspine/compare/v0.34.0...v0.35.0) (2026-08-31)
 
