@@ -8,7 +8,9 @@ const PHASE_DETAIL_HEADING_RE = /^(#{3,})\s+Phase\s+(\d+(?:\.\d+)*[a-z]?)(?::|$)
 const PHASE_DETAIL_STATUS_RE = /^\s*\*\*Status\*\*:\s*\[([ x-])\]/i;
 const ACTIVE_MILESTONE_HEADING_RE = /^#{2,3}\s+(v[^\s]+)\s+(.+)$/im;
 const MILESTONE_LEDGER_HEADING_RE = /^##\s+(?:(✅)\s+)?(v[^\s]+)\s*(?:—|-)?\s*(.*)$/i;
-const DETAILS_TAG_RE = /^(?:\[[ xX-]\][ \t]+)?<\/?details(?:\s|>|$)/i;
+const DETAILS_LINE_RE = /^(?:\[[ xX-]\][ \t]+)?<\/?details(?=\s|>|$)/i;
+const DETAILS_TAG_RE = /<\/?details(?=\s|>|$)/gi;
+const INERT_MARKUP_RE = /<!--.*?-->|(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)/g;
 
 export function evaluateLifecycleState({ planningDir, provenance = null } = {}) {
   if (!planningDir) {
@@ -265,10 +267,11 @@ export function* scanRoadmapLines(roadmap) {
     if (fenced) continue;
     // Recognize an opening tag as soon as its name is visible, including
     // when an editor wraps the HTML attributes onto a continuation line.
-    const tags = blockIndent <= 3 && DETAILS_TAG_RE.test(block)
-      ? block.match(/<\/?details(?=\s|>|$)/gi) ?? []
+    // Tags count anywhere on the line, except in a code span or comment.
+    const tags = blockIndent <= 3 || archiveIndents.length > 0
+      ? block.replace(INERT_MARKUP_RE, '').match(DETAILS_TAG_RE) ?? []
       : [];
-    const archived = archiveIndents.length > 0 || tags.length > 0;
+    const archived = archiveIndents.length > 0 || (tags.length > 0 && DETAILS_LINE_RE.test(block));
     for (const tag of tags) {
       if (tag.startsWith('</')) archiveIndents.pop();
       else archiveIndents.push(listIndent || archiveIndents.at(-1) || 0);
