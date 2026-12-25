@@ -150,8 +150,10 @@ describe('public surface language gate', () => {
     assert.match(readme, /An AI development harness for coding agents\./);
     assert.match(readme, /It brings decisions to you and keeps development consistent across agents and sessions\./);
     assert.ok(problemIndex !== -1 && problemIndex < descriptorIndex, 'README must lead with the user problem');
-    assert.match(readme, /!\[[^\]]+\]\(assets\/workspine-hero\.webp\)/,
-      'README must show the relaunch hero from the packed asset path');
+    const loopPictures = [...readme.matchAll(/https:\/\/raw\.githubusercontent\.com\/PatrickSys\/workspine\/main\/(\.github\/readme\/loop[a-z-]*\.svg)/g)].map(match => match[1]);
+    assert.strictEqual(new Set(loopPictures).size, 4, 'README must show the loop for desktop and phone, light and dark');
+    for (const file of loopPictures) assert.ok(fs.existsSync(path.join(ROOT, file)), `${file} must exist`);
+    assert.match(readme, /<img [^>]*loop\.svg"[^>]* alt="[^"]{100,}"/, 'the loop picture must be described for people who cannot see it');
     assert.strictEqual(setupCtas.length, 1, 'README must have one exact setup CTA');
     assert.match(readme, /npm.s published `latest`/i,
       'the setup command must identify the published package channel');

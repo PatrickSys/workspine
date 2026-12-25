@@ -13,7 +13,14 @@ Tests can pass while the result is still wrong.
 Workspine is a workflow for coding agents.
 It brings decisions to you and keeps development consistent across agents and sessions.
 
-![Workspine turns a request into an owner-steered plan, implementation, and verification](assets/workspine-hero.webp)
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/PatrickSys/workspine/main/.github/readme/loop-phone-dark.svg">
+  <source media="(max-width: 600px)" srcset="https://raw.githubusercontent.com/PatrickSys/workspine/main/.github/readme/loop-phone.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/PatrickSys/workspine/main/.github/readme/loop-dark.svg">
+  <img src="https://raw.githubusercontent.com/PatrickSys/workspine/main/.github/readme/loop.svg" width="100%" alt="The Workspine loop. 1: you ask, “Only admins may invite.” 2: the plan gets checked. It only hid the button, so it is changed: the server blocks members. 3: you approve. 4: the agent builds in small steps. 5: it is checked with proof, a member is refused and an admin is invited. A small gap is fixed and checked again. PLAN.md, SUMMARY.md and VERIFICATION.md stay in the .work folder of your project.">
+</picture>
+
+<sub>Files shown: a project with a roadmap. Without one, the plan and build notes go in `CHANGE.md`.</sub>
 
 ```bash
 npx -y workspine setup
