@@ -137,7 +137,8 @@ export function createCmdSetup(ctx) {
     const scope = globalScope ? 'global' : 'project';
     const interactive = Boolean(process.stdin.isTTY && !yes && !dryRun);
     if (!yes && !dryRun && !process.stdin.isTTY) {
-      return fail(`Non-interactive setup requires -y/--yes so setup can obtain consent.\n${setupUsage()}`);
+      const retryCommand = ['npx -y workspine@latest setup', ...setupArgs, '--yes'].join(' ');
+      return fail(`Non-interactive setup requires -y/--yes so setup can obtain consent.\nRe-run: ${retryCommand}\n${setupUsage()}`);
     }
 
     if (scope === 'global') {

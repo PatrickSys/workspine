@@ -73,7 +73,14 @@ function globalContainmentRoot(roots, rootDir) {
 }
 
 function globalInstallSpec(roots, runtime, rootDir, entries) {
-  return { runtime, rootDir, containmentRoot: globalContainmentRoot(roots, rootDir), entries };
+  return {
+    runtime,
+    rootDir,
+    containmentRoot: globalContainmentRoot(roots, rootDir),
+    sharedManagedRoot: roots.agentSkills,
+    sharedContainmentRoot: globalContainmentRoot(roots, roots.agentSkills),
+    entries,
+  };
 }
 
 export function resolveGlobalInstallRoots({ homeDir = getHomeDir(), env = process.env } = {}) {
@@ -314,6 +321,8 @@ function preflightInstallSpec(spec, { strictOwnership = false } = {}) {
     dryRun: true,
     strictOwnership,
     containmentRoot: spec.containmentRoot,
+    sharedManagedRoot: spec.sharedManagedRoot,
+    sharedContainmentRoot: spec.sharedContainmentRoot,
   }));
   const pruneResults = pruneStaleManifestTrackedFiles({
     rootDir: spec.rootDir,
@@ -321,6 +330,8 @@ function preflightInstallSpec(spec, { strictOwnership = false } = {}) {
     nextFiles,
     dryRun: true,
     containmentRoot: spec.containmentRoot,
+    sharedManagedRoot: spec.sharedManagedRoot,
+    sharedContainmentRoot: spec.sharedContainmentRoot,
   });
   const results = [...fileResults, ...pruneResults];
 
@@ -343,6 +354,8 @@ function writeInstallSpec(plan, ctx) {
     nextFiles,
     dryRun: false,
     containmentRoot: plan.containmentRoot,
+    sharedManagedRoot: plan.sharedManagedRoot,
+    sharedContainmentRoot: plan.sharedContainmentRoot,
   }));
   results.push(...pruneStaleManifestTrackedFiles({
     rootDir: plan.rootDir,
@@ -350,6 +363,8 @@ function writeInstallSpec(plan, ctx) {
     nextFiles,
     dryRun: false,
     containmentRoot: plan.containmentRoot,
+    sharedManagedRoot: plan.sharedManagedRoot,
+    sharedContainmentRoot: plan.sharedContainmentRoot,
   }));
 
   writeGlobalManifest(plan.rootDir, {
@@ -380,11 +395,17 @@ function planInstallTarget({ target, roots, ctx, strictOwnership = false }) {
   };
 }
 
-function completeInstallTarget(installPlan, { ctx, dryRun, selectedSetBlocked }) {
+function completeInstallTarget(installPlan, { ctx, dryRun, selectedSetBlocked, writtenSpecs = new Map() }) {
   const { plans, ...report } = installPlan;
   const results = dryRun || selectedSetBlocked
     ? plans.flatMap((entry) => entry.results)
-    : plans.flatMap((entry) => writeInstallSpec(entry, ctx));
+    : plans.flatMap((entry) => {
+        const key = `${entry.runtime}:${resolve(entry.rootDir)}`;
+        if (writtenSpecs.has(key)) return writtenSpecs.get(key);
+        const written = writeInstallSpec(entry, ctx);
+        writtenSpecs.set(key, written);
+        return written;
+      });
 
   return {
     ...report,
@@ -395,6 +416,7 @@ function completeInstallTarget(installPlan, { ctx, dryRun, selectedSetBlocked })
     wouldWriteCount: results.filter((result) => result.status === 'would_write').length,
     removedCount: results.filter((result) => result.status === 'removed_stale' || result.status === 'removed_missing').length,
     wouldRemoveCount: results.filter((result) => result.status === 'would_remove').length,
+    sharedLinkCount: results.filter((result) => result.status === 'shared_link').length,
   };
 }
 
@@ -616,6 +638,24 @@ export function collectGlobalInstallSpecs({ target, roots, ctx }) {
   return buildGlobalInstallSpecs(target, roots, ctx);
 }
 
+export function buildSharedAgentSkillsSpec({ roots, ctx }) {
+  return globalInstallSpec(roots, 'agent-skills', roots.agentSkills, buildAgentCompatibleGlobalSkillEntries(ctx));
+}
+
+function deduplicateBlockedWarnings(blockedList) {
+  const seen = new Set();
+  const deduped = [];
+  for (const item of blockedList) {
+    const key = item.status === 'skipped_linked' && item.linkPath
+      ? `link:${item.linkPath.toLowerCase()}`
+      : `file:${item.relativePath}:${item.status}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    deduped.push(item);
+  }
+  return deduped;
+}
+
 async function reconcileGlobalTargets({ ctx, targets, dryRun = false, heading = 'installing' }) {
   const roots = resolveGlobalInstallRoots(ctx.globalInstallRootOptions);
   if (!targets || targets.length === 0) {
@@ -638,14 +678,34 @@ async function reconcileGlobalTargets({ ctx, targets, dryRun = false, heading = 
     ctx,
     strictOwnership: heading === 'update',
   }));
-  const selectedSetBlocked = installPlans.some((plan) => plan.blocked.length > 0);
+  const hasSharedLinks = installPlans.some((plan) =>
+    plan.plans.some((spec) => spec.results.some((result) => result.status === 'shared_link')));
+  const hasAgentSkillsSpec = installPlans.some((plan) =>
+    plan.plans.some((spec) => spec.runtime === 'agent-skills'));
+  let extraSharedPlan = null;
+  if (hasSharedLinks && !hasAgentSkillsSpec) {
+    extraSharedPlan = preflightInstallSpec(buildSharedAgentSkillsSpec({ roots, ctx }), {
+      strictOwnership: heading === 'update',
+    });
+  }
+  const selectedSetBlocked = installPlans.some((plan) => plan.blocked.length > 0)
+    || Boolean(extraSharedPlan?.blocked?.length);
+  const writtenSpecs = new Map();
   const reports = installPlans.map((plan) => completeInstallTarget(plan, {
     ctx,
     dryRun,
     selectedSetBlocked,
+    writtenSpecs,
   }));
+  let extraSharedResults = null;
+  if (extraSharedPlan && !dryRun && !selectedSetBlocked) {
+    const key = `${extraSharedPlan.runtime}:${resolve(extraSharedPlan.rootDir)}`;
+    extraSharedResults = writtenSpecs.has(key) ? writtenSpecs.get(key) : writeInstallSpec(extraSharedPlan, ctx);
+    writtenSpecs.set(key, extraSharedResults);
+  }
 
-  let hasBlocked = false;
+  let hasBlocked = Boolean(extraSharedPlan?.blocked?.length);
+  const linkedFixes = [];
   for (const report of reports) {
     const actionSummary = dryRun
       ? `${report.wouldWriteCount} file(s) would be written, ${report.wouldRemoveCount} stale file(s) would be removed`
@@ -655,21 +715,55 @@ async function reconcileGlobalTargets({ ctx, targets, dryRun = false, heading = 
     console.log(`  - ${report.target}: ${actionSummary} (${report.rootDir})`);
     if (report.blocked.length > 0) {
       hasBlocked = true;
-      for (const blocked of report.blocked.slice(0, 5)) {
-        console.log(`    WARN ${blocked.relativePath}: ${blocked.message}`);
+      const deduped = deduplicateBlockedWarnings(report.blocked);
+      for (const blocked of deduped.slice(0, 5)) {
+        if (blocked.status === 'skipped_linked' && blocked.linkPath) {
+          const linkDisplay = displayPath(blocked.linkPath);
+          const targetSuffix = blocked.linkTarget ? ` -> ${displayPath(blocked.linkTarget)}` : '';
+          console.log(`    WARN ${blocked.relativePath}: linked ${linkDisplay}${targetSuffix} (outside managed shared skills)`);
+          linkedFixes.push(`mv "${linkDisplay}" "${linkDisplay}.bak" && npx -y workspine@latest update --global`);
+        } else {
+          console.log(`    WARN ${blocked.relativePath}: ${blocked.message}`);
+        }
       }
-      if (report.blocked.length > 5) {
-        console.log(`    WARN ${report.blocked.length - 5} more file(s) were skipped`);
+      if (deduped.length > 5) {
+        console.log(`    WARN ${deduped.length - 5} more file(s) were skipped`);
       }
+    }
+  }
+  if (extraSharedPlan?.blocked?.length) {
+    for (const blocked of deduplicateBlockedWarnings(extraSharedPlan.blocked).slice(0, 5)) {
+      console.log(`    WARN agent-skills ${blocked.relativePath}: ${blocked.message}`);
     }
   }
 
   if (hasBlocked) {
-    console.error(heading === 'update'
-      ? '\nGlobal update blocked. Manual resolution is required before retrying; review the warnings and run `npx -y workspine health --global` after resolving them.'
-      : '\nGlobal reconciliation finished with skipped files. Review them before retrying.');
+    const uniqueFixes = [...new Set(linkedFixes)];
+    if (heading === 'update' && uniqueFixes.length > 0) {
+      console.error(`\nGlobal update blocked. Manual resolution is required before retrying.\nFix: ${uniqueFixes[0]}`);
+    } else {
+      console.error(heading === 'update'
+        ? '\nGlobal update blocked. Manual resolution is required before retrying; review the warnings and run `npx -y workspine@latest health --global` after resolving them.'
+        : '\nGlobal reconciliation finished with skipped files. Review them before retrying.');
+    }
     process.exitCode = 1;
     return { targets, reports, blocked: true };
+  }
+  if (heading === 'update' && !dryRun) {
+    const allResults = [...writtenSpecs.values()].flat();
+    const totalWritten = allResults.filter((result) => result.status === 'written').length;
+    const totalUnchanged = allResults.filter((result) => result.status === 'unchanged').length;
+    const totalRemoved = allResults.filter((result) => result.status === 'removed_stale' || result.status === 'removed_missing').length;
+    const changed = totalWritten + totalRemoved;
+    console.log('');
+    console.log(changed > 0
+      ? `Updated: ${totalWritten} written, ${totalUnchanged} unchanged, ${totalRemoved} removed.`
+      : `Updated: no changes needed (${totalUnchanged} files already up to date).`);
+    console.log(changed > 0
+      ? 'Restart: restart your coding agent to pick up updated skills.'
+      : 'Restart: not needed (no files changed).');
+    console.log('Next: run `npx -y workspine@latest health --global` to verify.');
+    return { targets, reports, blocked: false };
   }
   console.log(`\nGlobal ${heading === 'install' ? 'install' : 'reconciliation'} complete.`);
   return { targets, reports, blocked: false };

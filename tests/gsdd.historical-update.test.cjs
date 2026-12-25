@@ -204,7 +204,7 @@ describe('historical repository update bridge', () => {
       const cwd = setup035(patch);
       const health = () => JSON.parse(run(process.execPath, [CURRENT_CLI, 'health', '--json'], { cwd }).stdout);
       const warning = health().warnings.find(({ id }) => id === 'W11');
-      assert.match(warning.fix, /^Run `npx -y workspine update`/);
+      assert.match(warning.fix, /^Run `npx -y workspine@latest update`/);
       assert.doesNotMatch(warning.fix, /manual|backup/i);
       requireSuccess(updateFixture(cwd), 'upgrade');
       assert.strictEqual(health().status, 'healthy');

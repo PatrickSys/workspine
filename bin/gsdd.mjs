@@ -93,7 +93,8 @@ async function runCli(cliCommand = command, ...cliArgs) {
     return;
   }
   if (information === 'help') {
-    cmdHelp();
+    const helpTarget = cliCommand === 'help' ? normalizedArgs[0] : cliCommand;
+    cmdHelp(helpTarget);
     return;
   }
 

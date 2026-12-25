@@ -722,9 +722,9 @@ describe('generation manifest', () => {
 
         assert.strictEqual(result.exitCode, 0, result.output);
         assert.match(result.output, /Repository update complete\. Global agent surfaces were not changed\./);
-        assert.match(result.output, /npx -y workspine health --global/);
+        assert.match(result.output, /npx -y workspine@latest health --global/);
         assert.match(result.output, /manual attention/i);
-        assert.doesNotMatch(result.output, /npx -y workspine update --global/);
+        assert.doesNotMatch(result.output, /npx -y workspine(?:@latest)? update --global/);
         assert.deepStrictEqual(snapshotTree(homeDir), beforeHome, 'repository update must not write personal agent homes');
       });
     } finally {
@@ -745,7 +745,7 @@ describe('generation manifest', () => {
         const result = await runCliAsMain(tmpDir, ['update']);
 
         assert.strictEqual(result.exitCode, 0, result.output);
-        assert.match(result.output, /npx -y workspine update --global/);
+        assert.match(result.output, /npx -y workspine@latest update --global/);
         assert.doesNotMatch(result.output, /manual attention/i);
         assert.deepStrictEqual(snapshotTree(homeDir), beforeHome, 'repository update advisory must stay read-only for safe global drift');
       });
@@ -810,13 +810,20 @@ describe('generation manifest', () => {
     fs.mkdirSync(unrelatedSkillDir, { recursive: true });
     fs.writeFileSync(path.join(unrelatedSkillDir, 'SKILL.md'), '# Custom Agent\n');
 
-    const result = await runCliAsMain(tmpDir, ['update']);
-    assert.strictEqual(result.exitCode, 0, result.output);
-    assert.match(result.output, /no adapters found to update/);
-    assert.ok(!fs.existsSync(path.join(tmpDir, '.agents', 'skills', 'work-plan')),
-      'unrelated .agents/skills must not trigger GSDD skill generation');
-    assert.ok(!fs.existsSync(path.join(tmpDir, '.planning')),
-      'update must not bootstrap planning state for an unrelated .agents/skills directory');
+    const emptyHome = createTempProject();
+    try {
+      await withEnv({ GSDD_TEST_HOME: emptyHome, XDG_CONFIG_HOME: path.join(emptyHome, '.config') }, async () => {
+        const result = await runCliAsMain(tmpDir, ['update']);
+        assert.strictEqual(result.exitCode, 0, result.output);
+        assert.match(result.output, /no adapters found to update/);
+        assert.ok(!fs.existsSync(path.join(tmpDir, '.agents', 'skills', 'work-plan')),
+          'unrelated .agents/skills must not trigger GSDD skill generation');
+        assert.ok(!fs.existsSync(path.join(tmpDir, '.planning')),
+          'update must not bootstrap planning state for an unrelated .agents/skills directory');
+      });
+    } finally {
+      cleanup(emptyHome);
+    }
   });
 
   test('update repairs open-standard skills when only the .work/bin helper remains', async () => {

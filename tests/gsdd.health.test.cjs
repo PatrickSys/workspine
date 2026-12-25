@@ -605,7 +605,7 @@ describe('Health — ERROR: missing research/codebase/root templates', () => {
     const json = JSON.parse(result.output);
     const error = json.errors.find((e) => e.id === 'E8' && e.message.includes('spec.md'));
     assert.ok(error);
-    assert.strictEqual(error.fix, 'Run `npx -y workspine update`');
+    assert.strictEqual(error.fix, 'Run `npx -y workspine@latest update`');
     const repaired = await runCliAsMain(tmpDir, ['update']);
     assert.strictEqual(repaired.exitCode, 0, repaired.output);
     assert.ok(fs.existsSync(path.join(tmpDir, '.work', 'templates', 'spec.md')));
@@ -1194,7 +1194,7 @@ describe('Health — WARN: adapter and truth drift detection', () => {
     assert.ok(warning, 'should warn when installed generated runtime surfaces drift');
     assert.match(warning.message, /Renderer-backed generated runtime and workflow-helper surfaces/);
     assert.match(warning.message, /\.work\/bin\/gsdd\.mjs/);
-    assert.match(warning.fix, /npx -y workspine update/);
+    assert.match(warning.fix, /npx -y workspine@latest update/);
   });
 
   test('missing generated helper runtime under .work/bin → W11 repair guidance', async () => {
@@ -1207,7 +1207,7 @@ describe('Health — WARN: adapter and truth drift detection', () => {
     const warning = json.warnings.find((w) => w.id === 'W11');
     assert.ok(warning, 'missing .work/bin helper should be repairable generated-surface drift');
     assert.match(warning.message, /\.work\/bin\/gsdd\.mjs/);
-    assert.match(warning.fix, /npx -y workspine update/);
+    assert.match(warning.fix, /npx -y workspine@latest update/);
   });
 
   test('health reports missing owned governance and offers a working repair', async () => {
@@ -1281,7 +1281,7 @@ describe('Health — WARN: adapter and truth drift detection', () => {
     const json = JSON.parse(result.output);
     const warning = json.warnings.find((w) => w.id === 'W11');
     assert.ok(warning, 'stale owned Claude target should emit W11');
-    assert.match(warning.fix, /`npx -y workspine update`/);
+    assert.match(warning.fix, /`npx -y workspine@latest update`/);
     assert.doesNotMatch(warning.fix, /workspine update --tools|workspine init --tools/);
   });
 
@@ -1295,7 +1295,7 @@ describe('Health — WARN: adapter and truth drift detection', () => {
     const warning = JSON.parse(result.output).warnings.find((w) => w.id === 'W11');
     assert.ok(warning);
     const initIndex = warning.fix.indexOf('npx -y workspine init --tools claude');
-    const updateIndex = warning.fix.indexOf('npx -y workspine update');
+    const updateIndex = warning.fix.indexOf('npx -y workspine@latest update');
     assert.ok(initIndex >= 0 && updateIndex > initIndex, warning.fix);
     assert.doesNotMatch(warning.fix, /workspine update --tools/);
   });
@@ -1819,7 +1819,7 @@ describe('Health — global agent homes', () => {
         const report = JSON.parse(health.output);
         const issue = report.warnings.find((entry) => entry.message.includes(obsoleteRelativePath) && /obsolete/.test(entry.message));
         assert.ok(issue, health.output);
-        assert.match(issue.fix, /npx -y workspine update --global/);
+        assert.match(issue.fix, /npx -y workspine@latest update --global/);
 
         const update = await runCliAsMain(repoDir, ['update', '--global']);
         assert.strictEqual(update.exitCode, 0, update.output);
@@ -1957,7 +1957,7 @@ describe('Health — global agent homes', () => {
         const report = JSON.parse(health.output);
         const issue = report.errors.find((entry) => /skills\/work-plan\/SKILL\.md is missing/.test(entry.message));
         assert.ok(issue, health.output);
-        assert.match(issue.fix, /npx -y workspine update --global/);
+        assert.match(issue.fix, /npx -y workspine@latest update --global/);
 
         const repaired = await runCliAsMain(repoDir, ['update', '--global']);
         assert.strictEqual(repaired.exitCode, 0, repaired.output);
@@ -1991,7 +1991,7 @@ describe('Health — global agent homes', () => {
         const report = JSON.parse(health.output);
         const issue = report.warnings.find((entry) => /package-stale/.test(entry.message));
         assert.ok(issue, health.output);
-        assert.match(issue.fix, /npx -y workspine update --global/);
+        assert.match(issue.fix, /npx -y workspine@latest update --global/);
         const repaired = await runCliAsMain(repoDir, ['update', '--global']);
         assert.strictEqual(repaired.exitCode, 0, repaired.output);
         assert.notStrictEqual(fs.readFileSync(target, 'utf-8'), oldBytes);

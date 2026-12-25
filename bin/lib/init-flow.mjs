@@ -64,26 +64,72 @@ import { evaluateGlobalRuntimeFreshness } from './runtime-freshness.mjs';
 
 export const MISSING_CONFIG_REPAIR = 'Restore config.json from backup or run `npx -y workspine init` to recreate it with new settings.';
 
-function printRepoUpdateBoundary(ctx, { failed = false } = {}) {
-  console.log(failed
-    ? 'Repository update stopped. Global agent surfaces were not changed.'
-    : 'Repository update complete. Global agent surfaces were not changed.');
+function describeKeptConfigDiff(planningDir, stateDirName) {
+  const configFile = join(planningDir, 'config.json');
+  if (!existsSync(configFile)) return null;
+  let existing;
+  try {
+    existing = JSON.parse(readFileSync(configFile, 'utf-8'));
+  } catch {
+    return null;
+  }
+  const defaults = buildDefaultConfig();
+  const diffs = [];
+  const effectiveRigor = existing.rigorProfile ?? 'medium';
+  if (effectiveRigor !== defaults.rigorProfile) {
+    diffs.push(`rigorProfile ${effectiveRigor} vs ${defaults.rigorProfile}`);
+  }
+  if (existing.researchDepth && existing.researchDepth !== defaults.researchDepth) {
+    diffs.push(`researchDepth ${existing.researchDepth} vs ${defaults.researchDepth}`);
+  }
+  if (existing.modelProfile && existing.modelProfile !== defaults.modelProfile) {
+    diffs.push(`modelProfile ${existing.modelProfile} vs ${defaults.modelProfile}`);
+  }
+  if (typeof existing.commitDocs === 'boolean' && existing.commitDocs !== defaults.commitDocs) {
+    diffs.push(`commitDocs ${existing.commitDocs} vs ${defaults.commitDocs}`);
+  }
+  const workflowDefaults = defaults.workflow || {};
+  const existingWorkflow = existing.workflow || {};
+  for (const key of ['research', 'discuss', 'planCheck', 'verifier']) {
+    if (typeof existingWorkflow[key] === 'boolean' && existingWorkflow[key] !== workflowDefaults[key]) {
+      diffs.push(`workflow.${key} ${existingWorkflow[key]} vs ${workflowDefaults[key]}`);
+    }
+  }
+  if (diffs.length === 0) return null;
+  return `Kept existing ${stateDirName}/config.json (new-install defaults differ: ${diffs.join(', ')}).`;
+}
 
+function printRepoUpdateBoundary(ctx, { failed = false } = {}) {
+  if (failed) {
+    console.log('Repository update stopped. Global agent surfaces were not changed.');
+  }
+
+  let globalNext = null;
   try {
     const roots = resolveGlobalInstallRoots(ctx.globalInstallRootOptions);
     const targets = getGlobalReconciliationTargets({ roots, ctx });
-    if (targets.length === 0) return;
-    const specs = targets.flatMap((target) => collectGlobalInstallSpecs({ target, roots, ctx }));
-    const freshness = evaluateGlobalRuntimeFreshness({ specs });
-    if (freshness.issueCount > 0) {
-      console.log(freshness.selectedSetBlocked
-        ? 'Global agent surfaces also need manual attention. Run `npx -y workspine health --global`, resolve the reported blocker(s), then retry global repair.'
-        : 'Global agent surfaces also need attention. Run `npx -y workspine update --global`.');
+    if (targets.length > 0) {
+      const specs = targets.flatMap((target) => collectGlobalInstallSpecs({ target, roots, ctx }));
+      const freshness = evaluateGlobalRuntimeFreshness({ specs });
+      if (freshness.issueCount > 0) {
+        globalNext = freshness.selectedSetBlocked
+          ? 'Global agent surfaces also need manual attention. Run `npx -y workspine@latest health --global`, resolve the reported blocker(s), then retry global repair.'
+          : 'Global agent surfaces also need attention. Run `npx -y workspine@latest update --global`.';
+      }
     }
   } catch {
     // Global inspection is advisory and read-only. It must never hide or
     // change the repository update result.
   }
+
+  if (failed) {
+    if (globalNext) console.log(globalNext);
+    return;
+  }
+
+  console.log('Repository update complete. Global agent surfaces were not changed.');
+  console.log('Restart: restart your coding agent to pick up updated skills and commands.');
+  console.log(globalNext || 'Next: run `npx -y workspine@latest health` to verify.');
 }
 
 function contextAtWorkspaceRoot(ctx, workspaceRoot) {
@@ -319,6 +365,18 @@ function checkMigrationRecovery(state, recovery, { wantsMigration = false, init 
   return { action: 'proceed' };
 }
 
+const setupPaths = (stateDirName) => ['.agents', '.claude', '.codex', '.opencode', '.github', 'AGENTS.md', stateDirName, '.gitignore', 'goal.md'];
+
+// Only paths this setup created go into the commit line: a folder that was
+// there before can hold private files such as .claude/settings.local.json.
+function printSetupCommit({ cwd, stateDirName }, existedBefore, { commitDocs }) {
+  const present = setupPaths(stateDirName).filter((path) => existsSync(join(cwd, path)));
+  const created = present.filter((path) => !existedBefore.has(path) && !(path === stateDirName && commitDocs === false));
+  const older = present.filter((path) => existedBefore.has(path));
+  if (created.length > 0) console.log(`New paths, commit with: git add ${created.join(' ')} && git commit -m "Set up Workspine"`);
+  if (older.length > 0) console.log(`Already there before setup, check with git status: ${older.join(' ')}`);
+}
+
 export function createCmdInit(ctx) {
   return async function cmdInit(...initArgs) {
     // A15-44: fail before any write when a flag is unknown, duplicated, or missing its value.
@@ -336,6 +394,7 @@ export function createCmdInit(ctx) {
     }
     const normalizedArgs = workspace.args;
     let initCtx = contextAtWorkspaceRoot(ctx, workspace.workspaceRoot);
+    const existedBefore = new Set(setupPaths(initCtx.stateDirName ?? '.work').filter((path) => existsSync(join(initCtx.cwd, path))));
 
     const invokedAsFlag = parseFlagValue(normalizedArgs, '--invoked-as');
     const invokedAs = invokedAsFlag.invalid || !invokedAsFlag.value ? 'init' : invokedAsFlag.value;
@@ -537,7 +596,7 @@ export function createCmdInit(ctx) {
 
     if (initializedConfig) {
       if (migration) reportMigrationOriginals(initCtx.cwd);
-      printInitializationSuccess(initializedConfig, interactiveSession);
+      printInitializationSuccess(initializedConfig, interactiveSession, () => printSetupCommit(initCtx, existedBefore, initializedConfig));
     }
   };
 
@@ -684,7 +743,7 @@ export function createCmdInit(ctx) {
     return selectedConfig;
   }
 
-  function printInitializationSuccess(selectedConfig, interactiveSession) {
+  function printInitializationSuccess(selectedConfig, interactiveSession, printCommit) {
     console.log('\n\x1B[1m\x1B[32m✓ Workspine initialized.\x1B[0m');
     printInitSummary(selectedConfig);
     console.log('Start with one small planned change:\n');
@@ -692,6 +751,7 @@ export function createCmdInit(ctx) {
     printPostInitRouting(interactiveSession.selectedRuntimes);
     console.log(`After owner approval: ${workflowId('execute')} -> ${workflowId('verify')}.`);
     console.log(`${workflowId('quick')} is the lighter shortcut; ${workflowId('new-project')} is for fuzzy or broader scope.`);
+    printCommit();
     console.log('\nSetup complete — this session will now exit.');
   }
 }
@@ -757,7 +817,16 @@ export function createCmdUpdate(ctx) {
         console.error('ERROR: Workspine is not initialized. Run `npx -y workspine setup` first.');
         process.exitCode = 1;
       } else {
-        console.log('  - no adapters found to update. Run `npx -y workspine setup` first.');
+        const globalTargets = getGlobalReconciliationTargets({
+          roots: resolveGlobalInstallRoots(ctx.globalInstallRootOptions),
+          ctx,
+        });
+        if (globalTargets.length > 0) {
+          console.log(`No repo-local Workspine setup in this folder; found a global install (${globalTargets.join(', ')}).`);
+          console.log(`Run: npx -y workspine@latest update --global${isDry ? ' --dry-run' : ''}`);
+        } else {
+          console.log('  - no adapters found to update. Run `npx -y workspine setup` first.');
+        }
         if (isDry) console.log('Dry run complete. No files were written.');
       }
       return;
@@ -845,6 +914,8 @@ export function createCmdUpdate(ctx) {
       if (isDry) console.log('\nDry run complete. No files were written.\n');
       else printRepoUpdateBoundary(ctx);
     } else if (isDry) {
+      const configDiff = describeKeptConfigDiff(planningDir, stateDirName);
+      if (configDiff) console.log(`  - ${configDiff}`);
       console.log('\nDry run complete. No files were written.\n');
     } else {
       if (updateHelpers) {
@@ -864,6 +935,8 @@ export function createCmdUpdate(ctx) {
           adapterInventory: getLocalAdapterInventory(ctx.adapters, ctx.workflows),
         }), historicalPruningPlan);
       }
+      const configDiff = describeKeptConfigDiff(planningDir, stateDirName);
+      if (configDiff) console.log(`  - ${configDiff}`);
       printRepoUpdateBoundary(ctx);
     }
   };

@@ -146,10 +146,25 @@ function localTargetOwned(manifest, stateDirName, runtime, relativePath) {
     && Object.hasOwn(adapterFiles, normalized));
 }
 
-function compareGlobalGeneratedFile({ rootDir, containmentRoot, runtime, relativePath, expectedContent, manifest }) {
+function compareGlobalGeneratedFile({
+  rootDir,
+  containmentRoot,
+  sharedManagedRoot = null,
+  sharedContainmentRoot = null,
+  runtime,
+  relativePath,
+  expectedContent,
+  manifest,
+}) {
   const absolutePath = join(rootDir, relativePath);
   const manifestHash = manifest?.files?.[relativePath];
-  const pathState = inspectGlobalTrackedPath(rootDir, relativePath, containmentRoot);
+  const pathState = inspectGlobalTrackedPath(rootDir, relativePath, containmentRoot, {
+    sharedManagedRoot,
+    sharedContainmentRoot,
+  });
+  if (pathState.status === 'managed_shared_link') {
+    return { runtime, relativePath, status: 'clean', repairCommand: null, blocker: false, sharedLink: true };
+  }
   if (pathState.status !== 'safe') {
     return {
       runtime,
@@ -176,7 +191,7 @@ function compareGlobalGeneratedFile({ rootDir, containmentRoot, runtime, relativ
       runtime,
       relativePath,
       status: error?.code === 'ENOENT' ? 'missing' : 'unreadable',
-      repairCommand: error?.code === 'ENOENT' ? 'npx -y workspine update --global' : null,
+      repairCommand: error?.code === 'ENOENT' ? 'npx -y workspine@latest update --global' : null,
       blocker: error?.code !== 'ENOENT',
     };
   }
@@ -206,14 +221,22 @@ function compareGlobalGeneratedFile({ rootDir, containmentRoot, runtime, relativ
       runtime,
       relativePath,
       status: 'package-stale',
-      repairCommand: 'npx -y workspine update --global',
+      repairCommand: 'npx -y workspine@latest update --global',
       blocker: false,
     };
   }
   return { runtime, relativePath, status: 'clean', repairCommand: null, blocker: false };
 }
 
-function compareObsoleteGlobalManifestEntries({ rootDir, containmentRoot, runtime, entries, manifest }) {
+function compareObsoleteGlobalManifestEntries({
+  rootDir,
+  containmentRoot,
+  sharedManagedRoot = null,
+  sharedContainmentRoot = null,
+  runtime,
+  entries,
+  manifest,
+}) {
   const currentFiles = Object.fromEntries(entries.map((entry) => [
     normalizeRelativePath(entry.relativePath),
     true,
@@ -224,7 +247,9 @@ function compareObsoleteGlobalManifestEntries({ rootDir, containmentRoot, runtim
     nextFiles: currentFiles,
     dryRun: true,
     containmentRoot,
-  }).map((result) => {
+    sharedManagedRoot,
+    sharedContainmentRoot,
+  }).filter((result) => result.status !== 'shared_link').map((result) => {
     const base = {
       runtime,
       relativePath: result.relativePath,
@@ -234,7 +259,7 @@ function compareObsoleteGlobalManifestEntries({ rootDir, containmentRoot, runtim
       return {
         ...base,
         status: 'obsolete',
-        repairCommand: 'npx -y workspine update --global',
+        repairCommand: 'npx -y workspine@latest update --global',
         blocker: false,
       };
     }
@@ -242,7 +267,7 @@ function compareObsoleteGlobalManifestEntries({ rootDir, containmentRoot, runtim
       return {
         ...base,
         status: 'obsolete-missing',
-        repairCommand: 'npx -y workspine update --global',
+        repairCommand: 'npx -y workspine@latest update --global',
         blocker: false,
       };
     }
@@ -282,6 +307,8 @@ export function evaluateGlobalRuntimeFreshness({ specs = [] } = {}) {
           ...spec.entries.map((entry) => compareGlobalGeneratedFile({
             rootDir: spec.rootDir,
             containmentRoot,
+            sharedManagedRoot: spec.sharedManagedRoot,
+            sharedContainmentRoot: spec.sharedContainmentRoot,
             runtime: spec.runtime,
             relativePath: entry.relativePath,
             expectedContent: entry.content,
@@ -290,6 +317,8 @@ export function evaluateGlobalRuntimeFreshness({ specs = [] } = {}) {
           ...compareObsoleteGlobalManifestEntries({
             rootDir: spec.rootDir,
             containmentRoot,
+            sharedManagedRoot: spec.sharedManagedRoot,
+            sharedContainmentRoot: spec.sharedContainmentRoot,
             runtime: spec.runtime,
             entries: spec.entries,
             manifest: manifestState.manifest,
@@ -461,14 +490,14 @@ export function collectExpectedRuntimeSurfaceGroups({ cwd = process.cwd(), workf
       runtime: 'workspace-helper',
       label: 'workspace workflow helper',
       root: `${stateDirName}/bin`,
-      repairCommand: 'npx -y workspine update',
+      repairCommand: 'npx -y workspine@latest update',
       entries: buildWorkspaceHelperEntries(stateDirName),
     },
     {
       runtime: 'portable',
       label: 'portable skills',
       root: '.agents/skills',
-      repairCommand: 'npx -y workspine update',
+      repairCommand: 'npx -y workspine@latest update',
       entries: buildPortableSkillEntries(workflows, { stateDirName }).map((entry) => ({
         relativePath: entry.relativePath,
         expectedContent: entry.content,
@@ -478,7 +507,7 @@ export function collectExpectedRuntimeSurfaceGroups({ cwd = process.cwd(), workf
       runtime: 'agents',
       label: 'root governance',
       root: 'AGENTS.md',
-      repairCommand: 'npx -y workspine update',
+      repairCommand: 'npx -y workspine@latest update',
       missingRepairCommand: 'npx -y workspine init --tools agents',
       entries: [{ relativePath: 'AGENTS.md' }],
     },
@@ -486,7 +515,7 @@ export function collectExpectedRuntimeSurfaceGroups({ cwd = process.cwd(), workf
       runtime: 'claude',
       label: 'Claude Code native surfaces',
       root: '.claude',
-      repairCommand: 'npx -y workspine update',
+      repairCommand: 'npx -y workspine@latest update',
       missingRepairCommand: 'npx -y workspine init --tools claude',
       entries: buildClaudeEntries({ cwd, workflows, stateDirName }),
     },
@@ -494,7 +523,7 @@ export function collectExpectedRuntimeSurfaceGroups({ cwd = process.cwd(), workf
       runtime: 'opencode',
       label: 'OpenCode native surfaces',
       root: '.opencode',
-      repairCommand: 'npx -y workspine update',
+      repairCommand: 'npx -y workspine@latest update',
       missingRepairCommand: 'npx -y workspine init --tools opencode',
       entries: buildOpenCodeEntries({ cwd, workflows, stateDirName }),
     },
@@ -502,7 +531,7 @@ export function collectExpectedRuntimeSurfaceGroups({ cwd = process.cwd(), workf
       runtime: 'codex',
       label: 'Codex CLI native agents',
       root: '.codex',
-      repairCommand: 'npx -y workspine update',
+      repairCommand: 'npx -y workspine@latest update',
       missingRepairCommand: 'npx -y workspine init --tools codex',
       entries: buildCodexEntries({ cwd }),
     },
@@ -596,7 +625,7 @@ export function summarizeRuntimeFreshnessIssues(report, limit = 4) {
 }
 
 export function getRuntimeFreshnessRepairGuidance(report) {
-  if (!report || report.issueCount === 0) return 'Run `npx -y workspine update` to regenerate installed runtime surfaces.';
+  if (!report || report.issueCount === 0) return 'Run `npx -y workspine@latest update` to regenerate installed runtime surfaces.';
   const manualIssues = report.issues.filter((entry) =>
     entry.manual === true
     || (entry.owned === false && entry.status !== 'missing')
@@ -605,8 +634,8 @@ export function getRuntimeFreshnessRepairGuidance(report) {
   const commands = [...new Set(automaticIssues.map((entry) => entry.repairCommand).filter(Boolean))];
   const orderedCommands = [
     ...commands.filter((command) => / workspine init --tools /.test(command)),
-    ...commands.filter((command) => command === 'npx -y workspine update'),
-    ...commands.filter((command) => !/ workspine init --tools /.test(command) && command !== 'npx -y workspine update'),
+    ...commands.filter((command) => command === 'npx -y workspine@latest update' || command === 'npx -y workspine update'),
+    ...commands.filter((command) => !/ workspine init --tools /.test(command) && command !== 'npx -y workspine@latest update' && command !== 'npx -y workspine update'),
   ];
   const commandGuidance = orderedCommands.length === 1
     ? `Run \`${orderedCommands[0]}\`.`

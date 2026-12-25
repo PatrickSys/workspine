@@ -17,6 +17,7 @@ import {
   getRuntimeFreshnessRepairGuidance,
 } from './runtime-freshness.mjs';
 import {
+  buildSharedAgentSkillsSpec,
   collectGlobalInstallSpecs,
   getGlobalReconciliationTargets,
   resolveGlobalInstallRoots,
@@ -130,7 +131,7 @@ function migrationRecoveryWarnings(state, recovery, directories, { action, stale
       fix: 'Preserve the record and review its contents before removing it.',
     });
   } else if (recovery.staleMarker) {
-    const command = recovery.receipt === 'historical' ? 'npx -y workspine update' : 'npx -y workspine setup --yes';
+    const command = recovery.receipt === 'historical' ? 'npx -y workspine@latest update' : 'npx -y workspine setup --yes';
     warnings.unshift({
       id: 'W13', severity: 'WARN', message: `Stale migration record ${PENDING_RECORD_NAME}.`,
       fix: `Run \`${command}\` to remove it.`,
@@ -169,7 +170,14 @@ export function buildGlobalHealthReport(ctx, healthArgs = []) {
       seenSpecs.add(key);
       return true;
     });
-  const freshness = evaluateGlobalRuntimeFreshness({ specs });
+  let freshness = evaluateGlobalRuntimeFreshness({ specs });
+  const usesSharedLinks = freshness.groups.some((group) =>
+    group.comparisons.some((entry) => entry.sharedLink === true));
+  const sharedKey = `agent-skills:${roots.agentSkills}`;
+  if (usesSharedLinks && !seenSpecs.has(sharedKey)) {
+    specs.push(buildSharedAgentSkillsSpec({ roots, ctx }));
+    freshness = evaluateGlobalRuntimeFreshness({ specs });
+  }
   const severeStatuses = new Set(['missing', 'linked', 'collision', 'unreadable', 'unsafe', 'corrupt', 'foreign', 'manifest-missing', 'ownership-missing']);
   const errors = freshness.issues
     .filter((issue) => severeStatuses.has(issue.status))
@@ -321,47 +329,47 @@ function inspectWorkspaceHealth(ctx, { planningDir, workspaceRoot, invalid, erro
     const skipInstalledTemplateChecks = !hasTemplatesDir && frameworkSourceMode;
 
     if (!hasTemplatesDir && !skipInstalledTemplateChecks) {
-      errors.push({ id: 'E3', severity: 'ERROR', message: `${statePath(stateDirName, 'templates/')} missing`, fix: 'Run `npx -y workspine update`' });
+      errors.push({ id: 'E3', severity: 'ERROR', message: `${statePath(stateDirName, 'templates/')} missing`, fix: 'Run `npx -y workspine@latest update`' });
     } else if (hasTemplatesDir) {
       // E4: roles/ missing or empty
       if (!hasRolesDir) {
-        errors.push({ id: 'E4', severity: 'ERROR', message: `${statePath(stateDirName, 'templates/roles/')} missing`, fix: 'Run `npx -y workspine update`' });
+        errors.push({ id: 'E4', severity: 'ERROR', message: `${statePath(stateDirName, 'templates/roles/')} missing`, fix: 'Run `npx -y workspine@latest update`' });
       } else {
         const roleFiles = readdirSync(rolesDir).filter((f) => f.endsWith('.md'));
         if (roleFiles.length === 0) {
-          errors.push({ id: 'E4', severity: 'ERROR', message: `${statePath(stateDirName, 'templates/roles/')} has 0 role files`, fix: 'Run `npx -y workspine update`' });
+          errors.push({ id: 'E4', severity: 'ERROR', message: `${statePath(stateDirName, 'templates/roles/')} has 0 role files`, fix: 'Run `npx -y workspine@latest update`' });
         }
       }
 
       // E5: delegates/ missing or empty
       if (!hasDelegatesDir) {
-        errors.push({ id: 'E5', severity: 'ERROR', message: `${statePath(stateDirName, 'templates/delegates/')} missing`, fix: 'Run `npx -y workspine update`' });
+        errors.push({ id: 'E5', severity: 'ERROR', message: `${statePath(stateDirName, 'templates/delegates/')} missing`, fix: 'Run `npx -y workspine@latest update`' });
       } else {
         const delegateFiles = readdirSync(delegatesDir).filter((f) => f.endsWith('.md'));
         if (delegateFiles.length === 0) {
-          errors.push({ id: 'E5', severity: 'ERROR', message: `${statePath(stateDirName, 'templates/delegates/')} has 0 delegate files`, fix: 'Run `npx -y workspine update`' });
+          errors.push({ id: 'E5', severity: 'ERROR', message: `${statePath(stateDirName, 'templates/delegates/')} has 0 delegate files`, fix: 'Run `npx -y workspine@latest update`' });
         }
       }
 
       // E6: research/ missing or empty
       const researchDir = join(templatesDir, 'research');
       if (!existsSync(researchDir)) {
-        errors.push({ id: 'E6', severity: 'ERROR', message: `${statePath(stateDirName, 'templates/research/')} missing`, fix: 'Run `npx -y workspine update`' });
+        errors.push({ id: 'E6', severity: 'ERROR', message: `${statePath(stateDirName, 'templates/research/')} missing`, fix: 'Run `npx -y workspine@latest update`' });
       } else {
         const researchFiles = readdirSync(researchDir).filter((f) => f.endsWith('.md'));
         if (researchFiles.length === 0) {
-          errors.push({ id: 'E6', severity: 'ERROR', message: `${statePath(stateDirName, 'templates/research/')} has 0 template files`, fix: 'Run `npx -y workspine update`' });
+          errors.push({ id: 'E6', severity: 'ERROR', message: `${statePath(stateDirName, 'templates/research/')} has 0 template files`, fix: 'Run `npx -y workspine@latest update`' });
         }
       }
 
       // E7: codebase/ missing or empty
       const codebaseDir = join(templatesDir, 'codebase');
       if (!existsSync(codebaseDir)) {
-        errors.push({ id: 'E7', severity: 'ERROR', message: `${statePath(stateDirName, 'templates/codebase/')} missing`, fix: 'Run `npx -y workspine update`' });
+        errors.push({ id: 'E7', severity: 'ERROR', message: `${statePath(stateDirName, 'templates/codebase/')} missing`, fix: 'Run `npx -y workspine@latest update`' });
       } else {
         const codebaseFiles = readdirSync(codebaseDir).filter((f) => f.endsWith('.md'));
         if (codebaseFiles.length === 0) {
-          errors.push({ id: 'E7', severity: 'ERROR', message: `${statePath(stateDirName, 'templates/codebase/')} has 0 template files`, fix: 'Run `npx -y workspine update`' });
+          errors.push({ id: 'E7', severity: 'ERROR', message: `${statePath(stateDirName, 'templates/codebase/')} has 0 template files`, fix: 'Run `npx -y workspine@latest update`' });
         }
       }
 
@@ -369,16 +377,16 @@ function inspectWorkspaceHealth(ctx, { planningDir, workspaceRoot, invalid, erro
       const requiredRootFiles = ['spec.md', 'roadmap.md', 'auth-matrix.md', 'ui-proof.md'];
       const missingRoot = requiredRootFiles.filter((f) => !existsSync(join(templatesDir, f)));
       if (missingRoot.length > 0) {
-        errors.push({ id: 'E8', severity: 'ERROR', message: `${statePath(stateDirName, 'templates/')} missing critical root files: ${missingRoot.join(', ')}`, fix: 'Run `npx -y workspine update`' });
+        errors.push({ id: 'E8', severity: 'ERROR', message: `${statePath(stateDirName, 'templates/')} missing critical root files: ${missingRoot.join(', ')}`, fix: 'Run `npx -y workspine@latest update`' });
       }
 
       const brownfieldChangeDir = join(templatesDir, 'brownfield-change');
       if (!existsSync(brownfieldChangeDir)) {
-        errors.push({ id: 'E9', severity: 'ERROR', message: `${statePath(stateDirName, 'templates/brownfield-change/')} missing`, fix: 'Run `npx -y workspine update`' });
+        errors.push({ id: 'E9', severity: 'ERROR', message: `${statePath(stateDirName, 'templates/brownfield-change/')} missing`, fix: 'Run `npx -y workspine@latest update`' });
       } else {
         const missingBrownfield = ['CHANGE.md', 'HANDOFF.md', 'VERIFICATION.md'].filter((file) => !existsSync(join(brownfieldChangeDir, file)));
         if (missingBrownfield.length > 0) {
-          errors.push({ id: 'E9', severity: 'ERROR', message: `${statePath(stateDirName, 'templates/brownfield-change/')} missing critical files: ${missingBrownfield.join(', ')}`, fix: 'Run `npx -y workspine update`' });
+          errors.push({ id: 'E9', severity: 'ERROR', message: `${statePath(stateDirName, 'templates/brownfield-change/')} missing critical files: ${missingBrownfield.join(', ')}`, fix: 'Run `npx -y workspine@latest update`' });
         }
       }
     }
@@ -399,13 +407,13 @@ function inspectWorkspaceHealth(ctx, { planningDir, workspaceRoot, invalid, erro
     // W2 + W3: template/role hash mismatches and missing files
     if (manifest && hasTemplatesDir) {
       const allCategories = [
-        { name: 'delegates', dir: delegatesDir, hashes: hasDelegatesDir ? manifest.templates?.delegates : null, fixCommand: 'npx -y workspine update' },
-        { name: 'research', dir: join(templatesDir, 'research'), hashes: manifest.templates?.research, fixCommand: 'npx -y workspine update' },
-        { name: 'codebase', dir: join(templatesDir, 'codebase'), hashes: manifest.templates?.codebase, fixCommand: 'npx -y workspine update' },
-        { name: 'brownfield-change', dir: join(templatesDir, 'brownfield-change'), hashes: manifest.templates?.brownfieldChange, fixCommand: 'npx -y workspine update' },
-        { name: 'root templates', dir: templatesDir, hashes: manifest.templates?.root, fixCommand: 'npx -y workspine update' },
-        { name: 'roles', dir: rolesDir, hashes: hasRolesDir ? manifest.roles : null, fixCommand: 'npx -y workspine update' },
-        { name: 'runtime helpers', dir: planningDir, hashes: hasRuntimeHelpersDir ? manifest.runtimeHelpers : null, fixCommand: 'npx -y workspine update' },
+        { name: 'delegates', dir: delegatesDir, hashes: hasDelegatesDir ? manifest.templates?.delegates : null, fixCommand: 'npx -y workspine@latest update' },
+        { name: 'research', dir: join(templatesDir, 'research'), hashes: manifest.templates?.research, fixCommand: 'npx -y workspine@latest update' },
+        { name: 'codebase', dir: join(templatesDir, 'codebase'), hashes: manifest.templates?.codebase, fixCommand: 'npx -y workspine@latest update' },
+        { name: 'brownfield-change', dir: join(templatesDir, 'brownfield-change'), hashes: manifest.templates?.brownfieldChange, fixCommand: 'npx -y workspine@latest update' },
+        { name: 'root templates', dir: templatesDir, hashes: manifest.templates?.root, fixCommand: 'npx -y workspine@latest update' },
+        { name: 'roles', dir: rolesDir, hashes: hasRolesDir ? manifest.roles : null, fixCommand: 'npx -y workspine@latest update' },
+        { name: 'runtime helpers', dir: planningDir, hashes: hasRuntimeHelpersDir ? manifest.runtimeHelpers : null, fixCommand: 'npx -y workspine@latest update' },
       ];
 
       for (const cat of allCategories) {
@@ -499,7 +507,7 @@ function inspectWorkspaceHealth(ctx, { planningDir, workspaceRoot, invalid, erro
 
     // I1: generation manifest was produced by a different framework version
     if (manifest && manifest.frameworkVersion && manifest.frameworkVersion !== ctx.frameworkVersion) {
-      info.push({ id: 'I1', severity: 'INFO', message: `Generation manifest frameworkVersion (${manifest.frameworkVersion}) differs from current framework version (${ctx.frameworkVersion})`, fix: 'Run `npx -y workspine update`' });
+      info.push({ id: 'I1', severity: 'INFO', message: `Generation manifest frameworkVersion (${manifest.frameworkVersion}) differs from current framework version (${ctx.frameworkVersion})`, fix: 'Run `npx -y workspine@latest update`' });
     }
 
     // I2: Phase completion count
@@ -538,7 +546,7 @@ function inspectWorkspaceHealth(ctx, { planningDir, workspaceRoot, invalid, erro
 
 function reconcileRepositoryUpdateGuidance({ ctx, runtimeFreshnessReport, entries }) {
   const updateEntries = entries.filter((entry) =>
-    typeof entry.fix === 'string' && entry.fix.includes('npx -y workspine update'));
+    typeof entry.fix === 'string' && /npx -y workspine(?:@latest)? update/.test(entry.fix));
   if (updateEntries.length === 0) return;
 
   const preflight = preflightLocalUpdateRepair(ctx);
@@ -561,7 +569,7 @@ function preflightLocalRuntimeRepairGuidance(ctx, report) {
     const initMatch = command.match(/\bworkspine init --tools ([a-z0-9_-]+)\b/);
     commandResults.set(command, initMatch
       ? preflightLocalInitRepair(ctx, initMatch[1])
-      : command === 'npx -y workspine update'
+      : (command === 'npx -y workspine@latest update' || command === 'npx -y workspine update')
         ? preflightLocalUpdateRepair(ctx)
         : { ok: true, reason: null });
   }
@@ -574,7 +582,7 @@ function preflightLocalRuntimeRepairGuidance(ctx, report) {
     // Plain update is downstream of init in mixed W11 repair chains. If init
     // itself cannot start, do not advertise a later update that cannot yet make
     // progress either.
-    if (issue.repairCommand === 'npx -y workspine update' && blockedInit) {
+    if ((issue.repairCommand === 'npx -y workspine@latest update' || issue.repairCommand === 'npx -y workspine update') && blockedInit) {
       result = {
         ok: false,
         reason: `prerequisite ${blockedInit[0]} refused: ${blockedInit[1].reason}`,
