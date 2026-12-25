@@ -4953,3 +4953,48 @@ test('S8 Claude planning and pause preserve the brownfield identity', () => {
   assert.match(pause, /brownfield-change\/CHANGE.md/);
   assert.match(pause, /approved CHANGE.md bytes/);
 });
+
+describe('Small-change lane stays light', () => {
+  const read = (...parts) => fs.readFileSync(path.join(ROOT, ...parts), 'utf8');
+  const quick = read('distilled', 'workflows', 'quick.md');
+
+  test('a checker warning is shown but never takes away Enter to proceed', () => {
+    const checker = quick.split('## Step 3.5:')[1].split('## Step 3.6:')[0];
+    const preview = quick.split('## Step 3.7:')[1].split('## Step 4:')[0];
+    assert.match(checker, /Blockers that remain go into `\$CHECKER_ISSUES`/, 'only blockers may fill $CHECKER_ISSUES');
+    assert.match(checker, /Warnings never do: list what you left open as `\$CHECKER_NOTES`/);
+    assert.match(preview, /Notes: \{\$CHECKER_NOTES/, 'open warnings must be visible in the preview');
+    assert.match(preview, /notes and scope signals do not change it/, 'notes must not change default-yes');
+  });
+
+  test('the fresh plan check keeps looking for wrong claims and wrong assumptions', () => {
+    const checker = quick.split('## Step 3.5:')[1].split('## Step 3.6:')[0];
+    assert.match(checker, /has not seen your reasoning/);
+    assert.match(checker, /claim more than `Verify` proves/);
+    assert.match(checker, /against the real files/);
+    assert.match(checker, /Correct the plan for every issue that is right, warnings too/);
+  });
+
+  test('the plan checker does not demand APPROACH.md in quick mode', () => {
+    const checker = read('distilled', 'templates', 'delegates', 'plan-checker.md');
+    assert.match(checker, /\*\*Quick mode[^\n]*No APPROACH\.md[^\n]*even when `workflow\.discuss` is `true`/);
+    assert.match(checker, /Outside quick mode, if `workflow\.discuss` is `true`[^\n]*emit a `blocker`/);
+  });
+
+  test('a small task is not asked for hashes that no command prints', () => {
+    assert.doesNotMatch(quick, /Candidate identity|dirty fingerprint|receipt value|sha-?256/i);
+    assert.match(read('distilled', 'templates', 'ui-proof.md'), /`\/work-quick` does not use this template/);
+  });
+
+  test('a small task needs one page, not the role contracts', () => {
+    assert.ok(quick.split('\n').length <= 170, 'quick.md must stay one self-contained page of at most 170 lines');
+    assert.doesNotMatch(quick, /Read `\.work\/templates\/(?:roles|delegates)\//);
+    assert.match(quick, /Do not open the long role contracts/);
+  });
+
+  test('README names work-quick for one small change before the planned loop starts', () => {
+    const start = read('README.md').split("Start in your coding agent's chat")[1].split('\n1. ')[0];
+    assert.match(start, /one small change[\s\S]*`work-quick`/i);
+    assert.doesNotMatch(start, /with one small planned change/);
+  });
+});

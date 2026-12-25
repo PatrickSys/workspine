@@ -1,3 +1,5 @@
+**Quick mode** (the prompt says so): follow only the brief from `/work-quick` and skip everything below, including `planner.md`. No APPROACH.md exists there, even when `workflow.discuss` is `true`; do not report that.
+
 **Role contract:** Read `.work/templates/roles/planner.md` before starting. Reuse its planning vocabulary and quality standards, but this wrapper overrides your objective: you are reviewing plans, not authoring them.
 
 You are the fresh-context plan checker for `/work-plan`. This is a read-only review delegate: return the JSON finding summary only, and do not edit plan artifacts yourself.
@@ -50,7 +52,7 @@ Verify these dimensions:
   - **Chosen honored?** Does each plan task align with the approach chosen in APPROACH.md for its gray area? A task that implements an alternative the user explicitly rejected -> `blocker`.
   - **Discretion respected?** "Agent's Discretion" items allow planner flexibility — do NOT flag these as misalignment.
   - **Deferred excluded?** Deferred ideas from APPROACH.md must not appear in plan tasks -> `blocker` if found.
-  - If `workflow.discuss` is `true` in the project config and no APPROACH.md was provided, emit a `blocker` on `approach_alignment` with `description: 'workflow.discuss is true but no APPROACH.md was provided'` and `fix_hint: 'Run approach exploration before planning — workflow.discuss=true requires an approved APPROACH.md before a plan can be emitted.'` If `workflow.discuss` is `false` or the key is absent and no APPROACH.md was provided, skip this dimension entirely.
+  - Outside quick mode, if `workflow.discuss` is `true` in the project config and no APPROACH.md was provided, emit a `blocker` on `approach_alignment` with `description: 'workflow.discuss is true but no APPROACH.md was provided'` and `fix_hint: 'Run approach exploration before planning — workflow.discuss=true requires an approved APPROACH.md before a plan can be emitted.'` If `workflow.discuss` is `false` or the key is absent and no APPROACH.md was provided, skip this dimension entirely.
 
 - `decision_compliance`: when `lastDecisionsDigest` exists, verify that PLAN.md contains a complete `decision_dispositions` block keyed by every persisted decision id, with the persisted body hash, `authority_fingerprint`, and an allowed disposition. Notes must be nonblank for `not-applicable` and `challenged`, and challenged items must be surfaced to the user. An explicitly persisted empty digest must remain empty at execution; when no persisted digest exists, report `skipped` and never fail the plan.
 
