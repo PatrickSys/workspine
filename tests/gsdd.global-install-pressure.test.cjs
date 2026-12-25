@@ -1049,7 +1049,7 @@ describe('global install pressure loop', () => {
         assert.ok(linked, health.output);
         assert.match(linked.message, /linked/);
         assert.match(linked.fix, /Manual resolution required/);
-        assert.doesNotMatch(linked.fix, /workspine update --global/);
+        assert.doesNotMatch(linked.fix, /workspine(?:@latest)? update --global/);
         assert.deepStrictEqual(snapshotTree(external), externalBefore, 'global health must not write through an intermediate junction');
 
         process.exitCode = undefined;

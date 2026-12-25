@@ -253,7 +253,7 @@ describe('generation manifest', () => {
     const health = async () => JSON.parse((await runCliAsMain(tmpDir, ['health', '--json'])).stdout);
     const warning = (await health()).warnings.find(({ id }) => id === 'W11');
     assert.match(warning?.message ?? '', /\.work\/bin\/gsdd /);
-    assert.match(warning.fix, /workspine update/);
+    assert.match(warning.fix, /npx -y workspine@latest update/);
     const result = await runCliAsMain(tmpDir, ['update']);
     assert.strictEqual(result.exitCode, 0, result.output);
     runShellNext(tmpDir);

@@ -631,7 +631,7 @@ describe('Health — WARN: missing manifest', () => {
     assert.ok(warning);
     assert.match(warning.fix, /Restore .*generation-manifest\.json.*trusted backup/);
     assert.match(warning.fix, /initialize a clean workspace/);
-    assert.doesNotMatch(warning.fix, /Run `npx -y workspine update`/);
+    assert.doesNotMatch(warning.fix, /Run `npx -y workspine(?:@latest)? update`/);
     assert.strictEqual(json.status, 'degraded');
     assert.strictEqual(result.exitCode, 0);
   });
@@ -1223,7 +1223,7 @@ describe('Health — WARN: adapter and truth drift detection', () => {
     const warning = report.warnings.find(({ id }) => id === 'W11');
     assert.match(warning.message, /AGENTS\.md \[missing\]/);
     assert.match(warning.fix, /npx -y workspine init --tools agents/);
-    assert.doesNotMatch(warning.fix, /workspine update/);
+    assert.doesNotMatch(warning.fix, /workspine(?:@latest)? update/);
     const update = await runCliAsMain(tmpDir, ['update']);
     assert.strictEqual(update.exitCode, 1, update.output);
     assert.deepStrictEqual(snapshotTree(tmpDir), before);
@@ -1264,7 +1264,7 @@ describe('Health — WARN: adapter and truth drift detection', () => {
     const warning = json.warnings.find((w) => w.id === 'W11');
     assert.ok(warning, 'missing owned Claude target should emit W11');
     assert.match(warning.fix, /`npx -y workspine init --tools claude`/);
-    assert.doesNotMatch(warning.fix, /workspine update --tools/);
+    assert.doesNotMatch(warning.fix, /workspine(?:@latest)? update --tools/);
 
     const repaired = await runCliAsMain(tmpDir, ['init', '--tools', 'claude']);
     assert.strictEqual(repaired.exitCode, 0, repaired.output);
@@ -1282,7 +1282,7 @@ describe('Health — WARN: adapter and truth drift detection', () => {
     const warning = json.warnings.find((w) => w.id === 'W11');
     assert.ok(warning, 'stale owned Claude target should emit W11');
     assert.match(warning.fix, /`npx -y workspine@latest update`/);
-    assert.doesNotMatch(warning.fix, /workspine update --tools|workspine init --tools/);
+    assert.doesNotMatch(warning.fix, /workspine(?:@latest)? update --tools|workspine init --tools/);
   });
 
   test('mixed missing native plus stale helper W11 orders init repair before plain update', async () => {
@@ -1297,7 +1297,7 @@ describe('Health — WARN: adapter and truth drift detection', () => {
     const initIndex = warning.fix.indexOf('npx -y workspine init --tools claude');
     const updateIndex = warning.fix.indexOf('npx -y workspine@latest update');
     assert.ok(initIndex >= 0 && updateIndex > initIndex, warning.fix);
-    assert.doesNotMatch(warning.fix, /workspine update --tools/);
+    assert.doesNotMatch(warning.fix, /workspine(?:@latest)? update --tools/);
   });
 
   test('unowned generated-looking Claude target → W11 requires manual ownership repair first', async () => {
@@ -1315,7 +1315,7 @@ describe('Health — WARN: adapter and truth drift detection', () => {
     assert.match(warning.fix, /Resolve generated target ownership manually first/);
     assert.match(warning.fix, /\.claude\/skills\/work-plan\/SKILL\.md/);
     assert.doesNotMatch(warning.fix, /workspine (?:update|init) --tools/);
-    assert.doesNotMatch(warning.fix, /`npx -y workspine update`/);
+    assert.doesNotMatch(warning.fix, /`npx -y workspine(?:@latest)? update`/);
   });
 
   test('dangling owned Claude symlink → W11 stays manual and never emits init repair', async () => {
@@ -1330,7 +1330,7 @@ describe('Health — WARN: adapter and truth drift detection', () => {
     assert.ok(warning, result.output);
     assert.match(warning.message, /\.claude\/skills\/work-plan\/SKILL\.md \[collision\]/);
     assert.match(warning.fix, /Resolve generated target ownership manually first/);
-    assert.doesNotMatch(warning.fix, /workspine init --tools|`npx -y workspine update`/);
+    assert.doesNotMatch(warning.fix, /workspine init --tools|`npx -y workspine(?:@latest)? update`/);
   });
 
   test('dangling Claude parent link blocks init repair before any repository writes', async () => {
@@ -1349,7 +1349,7 @@ describe('Health — WARN: adapter and truth drift detection', () => {
     assert.ok(warning, health.output);
     assert.match(warning.fix, /Automatic repair preflight refused/);
     assert.match(warning.fix, /parent must be a real directory/);
-    assert.doesNotMatch(warning.fix, /`npx -y workspine init --tools claude`|`npx -y workspine update`/);
+    assert.doesNotMatch(warning.fix, /`npx -y workspine init --tools claude`|`npx -y workspine(?:@latest)? update`/);
 
     const before = snapshotTree(tmpDir);
     const init = await runCliAsMain(tmpDir, ['init', '--tools', 'claude']);
@@ -1394,7 +1394,7 @@ describe('Health — WARN: adapter and truth drift detection', () => {
     const warning = JSON.parse(result.output).warnings.find((w) => w.id === 'W11');
     assert.ok(warning, result.output);
     assert.match(warning.fix, /Automatic repair preflight refused/);
-    assert.doesNotMatch(warning.fix, /`npx -y workspine update`/);
+    assert.doesNotMatch(warning.fix, /`npx -y workspine(?:@latest)? update`/);
 
     const refused = await runCliAsMain(tmpDir, ['update']);
     assert.notStrictEqual(refused.exitCode, 0, refused.output);
@@ -1498,7 +1498,7 @@ describe('Health — WARN: adapter and truth drift detection', () => {
       assert.ok(updateFixes.length > 0, result.output);
       for (const entry of updateFixes) {
         assert.match(entry.fix, /Automatic update preflight refused/);
-        assert.doesNotMatch(entry.fix, /`npx -y workspine update`/);
+        assert.doesNotMatch(entry.fix, /`npx -y workspine(?:@latest)? update`/);
       }
       assert.deepStrictEqual(snapshotTree(external), externalBefore, 'health must not write through the runtime junction');
 
