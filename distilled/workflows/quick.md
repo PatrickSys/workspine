@@ -29,9 +29,9 @@ Use what the user already asked for as `$DESCRIPTION`. Only if there is no reque
 
 1. Read `.work/config.json`: `workflow.discuss`, `workflow.planCheck`, `workflow.verifier` and `gitProtocol`.
 2. Read the files the task touches. If `.work/codebase/` exists, read whichever of `ARCHITECTURE.md`, `STACK.md`, `CONVENTIONS.md` and `CONCERNS.md` are present. If `.work/codebase/` does not exist, a short look at `README.md` and the root manifest (such as `package.json`) is your inline brownfield baseline: a provisional baseline, so say what you do not know. Keep as `$CODEBASE_CONTEXT`: safest surfaces to touch, risky zones to avoid, and what must be re-verified after change.
-3. If `.work/brownfield-change/CHANGE.md` exists, stay inside its goal and write scope.
+3. If `.work/brownfield-change/CHANGE.md` exists, stay inside its goal and write scope, and read the warnings in `HANDOFF.md` beside it, if there is one.
 4. If `.work/.continue-here.bak` exists, obey its `<active_constraints>` and `<anti_regression>`, then run `node .work/bin/gsdd.mjs file-op delete .work/.continue-here.bak --missing ok`.
-5. Check the live branch/worktree surface separately from the planning files: `git status --short --branch`. Leave changes that are not yours alone, and mention a stale/spent or mixed-scope branch in the preview.
+5. Check the live branch/worktree surface separately from the planning files: `git status --short --branch`. Leave changes that are not yours alone, and mention in the preview a mixed-scope branch or a stale/spent one (its upstream is `[gone]`).
 6. Create `.work/quick/$NUM-$SLUG/` (next free 3-digit number, short slug). If `.work/quick/LOG.md` is missing, create it with the header `| # | Description | Date | Status | Directory |` and its separator row.
 
 ## Step 2.5: Approach clarification
@@ -121,9 +121,9 @@ Default-yes applies only when `$CHECKER_ISSUES` is empty; notes and scope signal
 
 Only after the preview was confirmed. Follow the plan and match the code around it. Fix what your own change breaks; note other problems instead of fixing them. If the plan turns out wrong in substance, or you need a login or a destructive action, stop and ask. After 3 failed attempts at the same problem, stop and report.
 
-Run every `Verify` as written and read its output, plus the existing tests that cover the files you touched. For a visible change, use the page the way the user would: `agent-browser` by default (open, click, read the result, take a screenshot). Open the page on its own first. If the tool is missing or the page is not open after one minute, do not retry: name that availability constraint and use another browser you have, for example an installed Chrome run headless by a small throwaway script in the task directory. Existing Playwright or package-script browser tests stay the repeatable regression path; run them if they cover this. Do not install browser or test tooling. If no browser works, the status is `human_needed`, with the one thing the user should click. Reading the code is not proof that it works.
+Run every `Verify` as written and read its output, plus the existing tests that cover the files you touched. For a visible change, use the page the way the user would: `agent-browser` by default (open, click, read the result, take a screenshot). Open the page on its own first. If the tool is missing or the page is not open after one minute, do not retry: name that availability constraint and use another browser you have, for example an installed Chrome run headless by a small throwaway script. Keep that script and every screenshot in `.work/.local/`, which Git ignores. Existing Playwright or package-script browser tests stay the repeatable regression path; run them if they cover this. Do not install browser or test tooling. If no browser works, the status is `human_needed`, with the one thing the user should click. Reading the code is not proof that it works.
 
-Write `.work/quick/$NUM-$SLUG/$NUM-SUMMARY.md`: what changed and in which files, each check with its command or steps and what you saw, anything different from the plan, what was not checked. For a browser check add page, viewport, tool, screenshot path (local only) and result. No hashes, no separate proof file.
+Write `.work/quick/$NUM-$SLUG/$NUM-SUMMARY.md`: what changed and in which files, each check with its command or steps and what you saw, anything different from the plan, what was not checked. For a browser check add page, viewport, tool, screenshot path (in `.work/.local/`, never committed) and result. No hashes, no separate proof file.
 
 **STOP. Check that the SUMMARY file exists on disk before you go on.**
 
@@ -139,7 +139,7 @@ If `workflow.verifier` is `true`, give this brief to a fresh subagent; otherwise
 **Return:** `passed` only if you ran every check and saw the behavior; `gaps_found` with the gaps; `human_needed` when a check could not be run, with what to look at.
 </delegate>
 
-**STOP. Check that the VERIFICATION file exists on disk before you go on.** For `gaps_found`, fix gaps inside the plan and verify once more; report what remains.
+**STOP. When the verifier ran, check that the VERIFICATION file exists on disk before you go on.** For `gaps_found`, fix gaps inside the plan and verify once more; report what remains.
 
 ## Step 6: Log, commit, report
 

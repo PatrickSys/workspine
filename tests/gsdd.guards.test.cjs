@@ -4986,6 +4986,11 @@ describe('Small-change lane stays light', () => {
     assert.match(read('distilled', 'templates', 'ui-proof.md'), /`\/work-quick` does not use this template/);
   });
 
+  test('throwaway scripts and screenshots of a small task stay out of Git', () => {
+    assert.match(quick, /Keep that script and every screenshot in `\.work\/\.local\/`/);
+    assert.doesNotMatch(quick, /script in the task directory/);
+  });
+
   test('a small task needs one page, not the role contracts', () => {
     assert.ok(quick.split('\n').length <= 170, 'quick.md must stay one self-contained page of at most 170 lines');
     assert.doesNotMatch(quick, /Read `\.work\/templates\/(?:roles|delegates)\//);

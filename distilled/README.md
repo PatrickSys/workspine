@@ -15,7 +15,7 @@ quick        -> plan -> execute -> verify
 new-project  -> plan -> execute -> verify
 ```
 
-`work-quick` takes a bounded change with no spec or roadmap. `work-new-project` writes a spec and phases when the work is fuzzy or milestone-shaped. Either way, the plan is a reviewed contract before implementation starts. Execution is a separate step. Verification records what passed, what failed, and what still needs human judgment.
+`work-quick` takes a bounded change with no spec or roadmap. `work-new-project` writes a spec and phases when the work is fuzzy or milestone-shaped. Either way, the plan is a reviewed contract before implementation starts. Execution is a separate step: `work-quick` goes on to it once you confirm its preview, the phase cycle waits for `work-execute`. Verification records what passed, what failed, and what still needs human judgment.
 
 ## When To Use It
 
