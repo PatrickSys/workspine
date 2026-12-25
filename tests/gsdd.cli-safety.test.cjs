@@ -29,7 +29,7 @@ const VERSION_PATTERN = /^workspine \d+\.\d+\.\d+/;
 const GATED_COMMANDS = ['init', 'update', 'install', 'scaffold', 'file-op', 'lifecycle-transition'];
 
 // Commands that render their own usage for --help and must not be overridden by the root help.
-const OWN_HELP_COMMANDS = ['next', 'lifecycle-transition'];
+const OWN_HELP_COMMANDS = ['next', 'lifecycle-transition', 'update', 'health', 'install', 'setup'];
 
 function snapshot(dir) {
   const entries = [];

@@ -1,5 +1,5 @@
 import { createHash } from 'crypto';
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from 'fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'path';
 
 export const GLOBAL_MANIFEST_FILENAME = 'workspine-file-manifest.json';
@@ -17,13 +17,87 @@ function pathIsInside(root, target) {
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
 }
 
+function sameResolvedPath(left, right) {
+  const a = resolve(left);
+  const b = resolve(right);
+  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
+
+function safeReadlink(linkPath) {
+  try {
+    return readlinkSync(linkPath);
+  } catch {
+    return null;
+  }
+}
+
+function isManagedSharedSkillLink({
+  rootDir,
+  relativePath,
+  linkPath,
+  sharedManagedRoot,
+  sharedContainmentRoot,
+}) {
+  if (!sharedManagedRoot) return null;
+  const normalizedRelativePath = relativePath.replace(/\\/g, '/');
+  if (!normalizedRelativePath.startsWith('skills/')) return null;
+
+  const root = resolve(rootDir);
+  const sharedRoot = resolve(sharedManagedRoot);
+  if (sameResolvedPath(root, sharedRoot)) return null;
+
+  const resolvedLink = resolve(linkPath);
+  if (!pathIsInside(root, resolvedLink) || sameResolvedPath(root, resolvedLink)) return null;
+
+  const sharedAnchor = sharedContainmentRoot || sharedRoot;
+  const sharedManifestState = inspectGlobalManifest(sharedRoot, sharedAnchor);
+  const sharedOwned = sharedManifestState.status === 'valid'
+    && sharedManifestState.manifest.product === 'Workspine'
+    && sharedManifestState.manifest.runtime === 'agent-skills'
+    && sharedManifestState.manifest.files
+    && typeof sharedManifestState.manifest.files === 'object'
+    && !Array.isArray(sharedManifestState.manifest.files);
+  if (!sharedOwned) return null;
+
+  const sharedTargetState = inspectGlobalTrackedPath(sharedRoot, normalizedRelativePath, sharedAnchor);
+  if (sharedTargetState.status !== 'safe') return null;
+
+  let realSharedRoot;
+  let realLink;
+  try {
+    realSharedRoot = realpathSync(sharedRoot);
+    realLink = realpathSync(resolvedLink);
+  } catch {
+    return null;
+  }
+
+  const target = resolve(root, normalizedRelativePath);
+  const remaining = relative(resolvedLink, target);
+  const resolvedThroughLink = remaining ? resolve(realLink, remaining) : realLink;
+  const expectedSharedTarget = resolve(realSharedRoot, normalizedRelativePath);
+  if (!sameResolvedPath(resolvedThroughLink, expectedSharedTarget)) return null;
+
+  return {
+    status: 'managed_shared_link',
+    targetRoot: sharedRoot,
+    linkPath: resolvedLink,
+    linkTarget: realLink,
+  };
+}
+
 /**
  * Inspect the install root plus every existing parent of a manifest-tracked
  * target without following links. Missing parents are safe for a later
  * create; linked/colliding parents must fail closed before health advertises
- * or update performs a write through them.
+ * or update performs a write through them — except links inside skills/ that
+ * resolve directly into Workspine's own manifest-owned shared skills folder.
  */
-export function inspectGlobalTrackedPath(rootDir, relativePath, containmentRoot = rootDir) {
+export function inspectGlobalTrackedPath(
+  rootDir,
+  relativePath,
+  containmentRoot = rootDir,
+  { sharedManagedRoot = null, sharedContainmentRoot = null } = {},
+) {
   const root = resolve(rootDir);
   const anchor = resolve(containmentRoot);
   const target = resolve(root, relativePath);
@@ -41,7 +115,9 @@ export function inspectGlobalTrackedPath(rootDir, relativePath, containmentRoot 
     if (error?.code === 'ENOENT') return { status: 'safe' };
     return { status: 'unreadable', message: 'containment root could not be inspected safely' };
   }
-  if (anchorStat.isSymbolicLink()) return { status: 'linked', message: 'containment root is linked' };
+  if (anchorStat.isSymbolicLink()) {
+    return { status: 'linked', message: 'containment root is linked', linkPath: anchor, linkTarget: safeReadlink(anchor) };
+  }
   if (!anchorStat.isDirectory()) return { status: 'collision', message: 'containment root is not a directory' };
 
   let realAnchor;
@@ -62,7 +138,17 @@ export function inspectGlobalTrackedPath(rootDir, relativePath, containmentRoot 
       if (error?.code === 'ENOENT') return { status: 'safe' };
       return { status: 'unreadable', message: 'target parent could not be inspected safely' };
     }
-    if (stat.isSymbolicLink()) return { status: 'linked', message: 'target parent is linked' };
+    if (stat.isSymbolicLink()) {
+      const managedLink = isManagedSharedSkillLink({
+        rootDir: root,
+        relativePath,
+        linkPath: current,
+        sharedManagedRoot,
+        sharedContainmentRoot,
+      });
+      if (managedLink) return managedLink;
+      return { status: 'linked', message: 'target parent is linked', linkPath: current, linkTarget: safeReadlink(current) };
+    }
     if (!stat.isDirectory()) return { status: 'collision', message: 'target parent is not a directory' };
     let realCurrent;
     try {
@@ -154,18 +240,34 @@ export function writeManifestTrackedFile({
   dryRun = false,
   strictOwnership = false,
   containmentRoot = rootDir,
+  sharedManagedRoot = null,
+  sharedContainmentRoot = null,
 }) {
   const absolutePath = join(rootDir, relativePath);
   const normalizedRelativePath = relativePath.replace(/\\/g, '/');
   const expectedHash = sha256(content);
   const previousHash = previousManifest?.files?.[normalizedRelativePath] || null;
 
-  const pathState = inspectGlobalTrackedPath(rootDir, normalizedRelativePath, containmentRoot);
+  const pathState = inspectGlobalTrackedPath(rootDir, normalizedRelativePath, containmentRoot, {
+    sharedManagedRoot,
+    sharedContainmentRoot,
+  });
+  if (pathState.status === 'managed_shared_link') {
+    return {
+      relativePath: normalizedRelativePath,
+      status: 'shared_link',
+      linkPath: pathState.linkPath,
+      linkTarget: pathState.linkTarget,
+      targetRoot: pathState.targetRoot,
+    };
+  }
   if (pathState.status !== 'safe') {
     return {
       relativePath: normalizedRelativePath,
       status: `skipped_${pathState.status}`,
       message: pathState.message || 'target path is unsafe',
+      linkPath: pathState.linkPath || null,
+      linkTarget: pathState.linkTarget || null,
     };
   }
 
@@ -184,10 +286,28 @@ export function writeManifestTrackedFile({
   }
   if (stat) {
     if (stat.isSymbolicLink()) {
+      const managedLink = isManagedSharedSkillLink({
+        rootDir,
+        relativePath: normalizedRelativePath,
+        linkPath: absolutePath,
+        sharedManagedRoot,
+        sharedContainmentRoot,
+      });
+      if (managedLink) {
+        return {
+          relativePath: normalizedRelativePath,
+          status: 'shared_link',
+          linkPath: managedLink.linkPath,
+          linkTarget: managedLink.linkTarget,
+          targetRoot: managedLink.targetRoot,
+        };
+      }
       return {
         relativePath: normalizedRelativePath,
         status: 'skipped_linked',
         message: 'existing target is linked (symbolic link)',
+        linkPath: resolve(absolutePath),
+        linkTarget: safeReadlink(absolutePath),
       };
     }
     if (!stat.isFile()) {
@@ -256,6 +376,8 @@ export function pruneStaleManifestTrackedFiles({
   nextFiles,
   dryRun = false,
   containmentRoot = rootDir,
+  sharedManagedRoot = null,
+  sharedContainmentRoot = null,
 }) {
   if (!previousManifest?.files) return [];
 
@@ -275,12 +397,26 @@ export function pruneStaleManifestTrackedFiles({
       continue;
     }
 
-    const pathState = inspectGlobalTrackedPath(rootDir, normalizedRelativePath, containmentRoot);
+    const pathState = inspectGlobalTrackedPath(rootDir, normalizedRelativePath, containmentRoot, {
+      sharedManagedRoot,
+      sharedContainmentRoot,
+    });
+    if (pathState.status === 'managed_shared_link') {
+      results.push({
+        relativePath: normalizedRelativePath,
+        status: 'shared_link',
+        linkPath: pathState.linkPath,
+        linkTarget: pathState.linkTarget,
+      });
+      continue;
+    }
     if (pathState.status !== 'safe') {
       results.push({
         relativePath: normalizedRelativePath,
         status: `skipped_${pathState.status}`,
         message: pathState.message || 'previous manifest path is unsafe',
+        linkPath: pathState.linkPath || null,
+        linkTarget: pathState.linkTarget || null,
       });
       continue;
     }
@@ -301,10 +437,28 @@ export function pruneStaleManifestTrackedFiles({
       continue;
     }
     if (stat.isSymbolicLink()) {
+      const managedLink = isManagedSharedSkillLink({
+        rootDir,
+        relativePath: normalizedRelativePath,
+        linkPath: absolutePath,
+        sharedManagedRoot,
+        sharedContainmentRoot,
+      });
+      if (managedLink) {
+        results.push({
+          relativePath: normalizedRelativePath,
+          status: 'shared_link',
+          linkPath: managedLink.linkPath,
+          linkTarget: managedLink.linkTarget,
+        });
+        continue;
+      }
       results.push({
         relativePath: normalizedRelativePath,
         status: 'skipped_linked',
         message: 'stale target is linked (symbolic link)',
+        linkPath: resolve(absolutePath),
+        linkTarget: safeReadlink(absolutePath),
       });
       continue;
     }

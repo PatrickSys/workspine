@@ -552,6 +552,95 @@ export function reportCommandShapeError(command, commandArgs, error, packageName
   }
 }
 
+const DOCS_BASE_URL = 'https://github.com/PatrickSys/workspine/blob/main';
+const USER_GUIDE_URL = `${DOCS_BASE_URL}/docs/USER-GUIDE.md`;
+const RUNTIME_SUPPORT_URL = `${DOCS_BASE_URL}/docs/RUNTIME-SUPPORT.md`;
+const README_URL = 'https://github.com/PatrickSys/workspine#readme';
+
+export const COMMAND_HELP_TEXTS = Object.freeze({
+  update: `
+workspine update - Refresh generated Workspine files in this repo or your global agent homes.
+
+Usage: workspine update [options]
+
+Options:
+  -g, --global             Update global agent installs (~/.claude, ~/.agents, ~/.codex, ~/.config/opencode, ~/.copilot)
+  --dry-run, --dry         Preview changes without writing any files
+  --workspace-root <path>  Target a specific repo root (repo-local update only)
+  --no-update-notice       Suppress the npm update check notice
+  -h, --help               Show this help text
+  -v, --version            Show the Workspine version
+
+Example:
+  npx -y workspine@latest update --global
+
+Docs: ${USER_GUIDE_URL}
+`,
+  health: `
+workspine health - Check Workspine setup and generated files without changing anything.
+
+Usage: workspine health [options]
+
+Options:
+  --json                   Print the health report as JSON
+  -g, --global             Inspect global agent installs instead of the current repo
+  --workspace-root <path>  Target a specific repo root (repo-local health only)
+  --no-update-notice       Suppress the npm update check notice
+  -h, --help               Show this help text
+  -v, --version            Show the Workspine version
+
+Example:
+  npx -y workspine@latest health --global
+
+Docs: ${USER_GUIDE_URL}
+`,
+  install: `
+workspine install - Install Workspine skills and agents into personal global agent homes.
+
+Usage: workspine install --global [options]
+
+Options:
+  -g, --global             Required: install into personal agent homes
+  --tools <list|all>       Comma-separated targets: claude,opencode,codex,copilot or all
+  --auto                   Install for every detected existing agent home
+  --dry-run, --dry         Preview changes without writing any files
+  --no-update-notice       Suppress the npm update check notice
+  -h, --help               Show this help text
+  -v, --version            Show the Workspine version
+
+Example:
+  npx -y workspine@latest install --global --tools claude,codex
+
+Docs: ${USER_GUIDE_URL}
+`,
+  setup: `
+workspine setup - Set up Workspine in this repo or in your personal global agent homes.
+
+Usage: workspine setup [options]
+
+Options:
+  -g, --global             Set up global agent homes instead of the current repo
+  --agent <name>           Target one agent (project: claude|opencode|codex|generic; global: claude|opencode|codex|copilot)
+  --all                    Set up all supported agents for the chosen scope
+  -y, --yes                Accept defaults without interactive prompts (required in non-TTY shells)
+  --dry-run, --dry         Preview changes without writing any files
+  --workspace-root <path>  Target a specific repo root (project setup only)
+  --migrate                Migrate legacy .planning/ state to .work/ before setup (project setup only)
+  --no-update-notice       Suppress the npm update check notice
+  -h, --help               Show this help text
+  -v, --version            Show the Workspine version
+
+Example:
+  npx -y workspine@latest setup --yes
+
+Docs: ${USER_GUIDE_URL}
+`,
+});
+
+export function getCommandHelpText(command) {
+  return COMMAND_HELP_TEXTS[command] || null;
+}
+
 export function getHelpText() {
   return `
 workspine - Workspine CLI
@@ -574,9 +663,10 @@ Starting lanes:
 ${renderStartingLaneHelp()}
 
 More:
-  Advanced \`setup\`/\`init\`/\`install\` flags, platform support, compatibility,
-  the full workflow catalogue, and internal helpers:
-  docs/USER-GUIDE.md and docs/RUNTIME-SUPPORT.md
-  Requires Node >=22. Project overview: README.md
+  Run \`workspine <command> --help\` for command options (update, health, install, setup).
+  Advanced \`setup\`/\`init\`/\`install\` flags, platform support, compatibility, and internal helpers:
+  ${USER_GUIDE_URL}
+  ${RUNTIME_SUPPORT_URL}
+  Requires Node >=22. Project overview: ${README_URL}
 `;
 }
