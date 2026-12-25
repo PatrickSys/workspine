@@ -35,7 +35,13 @@ For a self-contained task with clear decisions and checks, your agent's normal w
 Use Workspine when you want the plan, decisions you approve, verification, and next-session handoff kept
 with the repository.
 
-Start in your coding agent's chat with one small planned change:
+Start in your coding agent's chat:
+
+* For a change with choices to make or several steps, use **`work-plan`** and the steps below.
+* For one small change you can describe in a sentence, such as "add a reset button", ask for **`work-quick`**.
+  It shows you a short checked plan, makes the change, and checks it.
+
+The planned loop:
 
 1. Ask the agent to use **`work-plan`** and describe the outcome and constraints.
 2. Review the checked plan and answer any material questions. Give explicit owner approval in chat when
@@ -47,7 +53,6 @@ Start in your coding agent's chat with one small planned change:
 Verification is evidence-based. If the approved plan makes a UI claim, it can require real browser evidence;
 passing code tests alone does not establish that rendered behavior.
 
-Use **`work-quick`** when the change is already understood and needs less ceremony.
 Use **`work-new-project`** when the project or milestone itself still needs shaping.
 
 ## What you keep

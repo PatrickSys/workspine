@@ -2,7 +2,8 @@
 
 Use this template when work affects rendered UI or when a plan sets
 `browser_proof_required: true`. Keep the record compact, claim-specific, and
-attached to the relevant phase, quick task, or brownfield change.
+attached to the relevant phase or brownfield change. `/work-quick` does not use this template;
+its browser check goes into the task's SUMMARY.md.
 
 Browser proof uses the existing closure evidence kinds only: `code`, `test`,
 `runtime`, `delivery`, and `human`. Screenshots, traces, videos, reports,

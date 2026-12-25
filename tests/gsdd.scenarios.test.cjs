@@ -376,14 +376,14 @@ describe('S3 — Quick-Task Path (init → quick workflow isolation)', () => {
     );
   });
 
-  test('quick delegates reference planner, executor, and verifier roles', () => {
+  test('quick leaves the planner, executor, and verifier role contracts to bigger work', () => {
     const content = readSkill(tmpDir, 'work-quick');
-    assert.ok(content.includes('planner.md'), 'quick must reference planner role');
-    assert.ok(content.includes('executor.md'), 'quick must reference executor role');
-    assert.ok(content.includes('verifier.md'), 'quick must reference verifier role');
+    assert.match(content, /Do not open the long role contracts \(`planner\.md`, `executor\.md`, `verifier\.md`\)/);
+    assert.match(content, /Identity:\*\* Plan Checker \(quick mode\)/, 'the fresh plan check must stay');
+    assert.match(content, /Identity:\*\* Verifier \(quick mode\)/, 'the fresh verification must stay');
   });
 
-  test('each role referenced by quick was installed by init', () => {
+  test('each role named by quick was installed by init', () => {
     const roles = ['planner.md', 'executor.md', 'verifier.md'];
     for (const role of roles) {
       assert.ok(

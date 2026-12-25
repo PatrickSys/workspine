@@ -1496,6 +1496,8 @@ GSD's approach was a `--full` flag that added plan-checking + verification to qu
 
 3. **Config-Gated Independent Plan Check (optional):** When `workflow.planCheck: true` in config.json, the existing plan-checker delegate runs against the quick task plan with 5 of 9 dimensions: `requirement_coverage`, `task_completeness`, `dependency_correctness`, `scope_sanity`, `must_have_quality`. Maximum 1 revision cycle (not 3 — diminishing returns for 1-3 task plans). If blockers remain, they surface in the plan preview for user decision. No new delegate or config key — reuses existing infrastructure.
 
+**Revised (2026-12-25):** a stranger's trial of 0.36.1 needed about 1,750 lines of reading in six files for one reset button. The quick lane is now one self-contained page: the orchestrator plans and edits itself, and the fresh plan check and fresh verification get a short brief instead of the role contracts. The independent plan check stays because it found a real overclaim in that trial. Only blockers hold back default-yes; warnings are corrected or shown as notes. "Maximum 1 revision cycle", the preview, the scope signals, and the config toggles are unchanged.
+
 **GSD comparison:**
 
 | Aspect | GSD `--full` | GSDD D32 |
@@ -2851,6 +2853,8 @@ Posture compatibility is part of that closeout contract: `repo_closeout` and `ru
 ## D62 - Repo-Native Browser Proof Contract
 
 **Decision (2026-04-28; revised 2026-05-09; revised 2026-07-08; revised 2026-08-12):** UI-sensitive work should carry a compact browser-proof declaration in plan frontmatter and, when executed, a plain markdown observation record that references artifacts by path or link while preserving the existing closure evidence kinds: `code`, `test`, `runtime`, `delivery`, and `human`. Required proof binds exact Git/dirty/PLAN/declarative-artifact candidate bytes, but not live-server loading authenticity. For live rendered UI proof, `agent-browser` is the default runtime evidence path for consumers, while existing Playwright tests remain the canonical repeatable browser-regression path when present. Direct phase verification treats `browser_proof_required` and `browser_proof_rationale` as the declaration authority and fails closed on missing phase prerequisites, invalid browser-proof frontmatter, a missing `## Browser Proof Plan` when proof is required, or a required browser-proof plan that omits route/state, viewport, runtime path, evidence kind, evidence command or no-command rationale, observations, artifacts with privacy/safety posture, claim limit, or Candidate identity.
+
+**Revised (2026-12-25):** the candidate receipt applies to phase and brownfield proof only. `verify` recomputes it for phase plans, but no command reads or prints it for `.work/quick/`, so quick tasks invented the values. A quick task records its browser check in SUMMARY.md without hashes.
 
 **Context:**
 - Browser proof targets the recurring failure mode where agents claim a UI works or looks good without rendered proof, matched observations, or explicit human judgment.

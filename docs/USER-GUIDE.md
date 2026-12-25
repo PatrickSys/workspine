@@ -677,11 +677,12 @@ Switch to budget profile: `npx -y workspine models profile budget`. Disable rese
       VERIFICATION.md       # Post-execution verification results
   quick/
     NNN-slug/
-      PLAN.md               # Quick task plan
-      SUMMARY.md            # Quick task outcome
+      NNN-PLAN.md           # Quick task plan
+      NNN-SUMMARY.md        # Quick task outcome
+      NNN-VERIFICATION.md   # Fresh check of the result
+    LOG.md                  # Quick task log
   templates/
     delegates/              # 11 delegate instruction files
-  LOG.md                    # Quick task log
 
 agents/                     # 10 canonical role contracts
 .agents/skills/work-*/      # Portable workflow entrypoints (open standard)
